@@ -1,0 +1,9 @@
+{
+  "name": "leotrack",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build", "preview": "vite preview" },
+  "dependencies": { "@supabase/supabase-js": "^2.45.0", "jsqr": "^1.4.0", "qrcode-generator": "^1.4.4" },
+  "devDependencies": { "vite": "^5.4.0" }
+}
