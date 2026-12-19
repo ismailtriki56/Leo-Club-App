@@ -451,3 +451,98 @@ grant execute on function me_member(), my_club(), my_member_id(), my_role(), has
   claim_membership(), create_club(text,text), join_or_create_club(text,text,text), my_pending_club(), cancel_pending(),
   move_member(uuid,uuid), attendance_summary(), commission_rates(), current_checkin_code(uuid), checkin(uuid,text),
   add_vest_stock(int), choose_commission(uuid) to authenticated;
+
+-- ============ ONE PERSON PER ROLE (Dec 2026) ============
+create unique index if not exists members_one_per_role on members (club_id, role) where role in ('president','vp','secretary','treasurer');
+create unique index if not exists commissions_one_head on commissions (head_id) where head_id is not null;
+create or replace function commissions_guard() returns trigger language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if new.head_id is not null and not exists (select 1 from members where id = new.head_id and commission_id = new.id) then
+    raise exception 'HEAD_NOT_IN_COMMISSION';
+  end if;
+  return new;
+end $$;
+drop trigger if exists commissions_guard_t on commissions;
+create trigger commissions_guard_t before insert or update on commissions for each row execute function commissions_guard();
+create or replace function members_head_cleanup() returns trigger language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if new.commission_id is distinct from old.commission_id then
+    update commissions set head_id = null where head_id = new.id and id is distinct from new.commission_id;
+  end if;
+  return new;
+end $$;
+drop trigger if exists members_head_cleanup_t on members;
+create trigger members_head_cleanup_t after update on members for each row execute function members_head_cleanup();
+create or replace function members_free_head() returns trigger language plpgsql security definer set search_path = public, extensions as $$
+begin update commissions set head_id = null where head_id = old.id; return old; end $$;
+drop trigger if exists members_free_head_t on members;
+create trigger members_free_head_t before delete on members for each row execute function members_free_head();
+
+-- Before joining: club name + which roles are taken (no names)
+create or replace function club_lookup(club_name text, code text default null) returns json
+language plpgsql stable security definer set search_path = public, extensions as $$
+declare c clubs;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  if coalesce(trim(code),'') <> '' then select * into c from clubs where join_code = upper(trim(code));
+    if c.id is null then raise exception 'Unknown club code'; end if;
+  else select * into c from clubs where id = find_club(club_name); end if;
+  if c.id is null then return json_build_object('exists', false, 'name', trim(club_name)); end if;
+  return json_build_object('exists', true, 'name', c.name,
+    'taken', coalesce((select json_agg(role) from members where club_id = c.id and role in ('president','vp','secretary','treasurer')), '[]'::json),
+    'heads', coalesce((select json_agg(key) from commissions where club_id = c.id and head_id is not null), '[]'::json));
+end $$;
+
+-- Join with a chosen role (refused if taken). A new club can only be created by its president.
+drop function if exists join_or_create_club(text,text,text);
+create or replace function join_or_create_club(club_name text, my_name text, code text default null,
+  want_role text default 'member', com_key text default null, want_head boolean default false) returns json
+language plpgsql security definer set search_path = public, extensions as $$
+declare c uuid; mid uuid; st text; cid uuid;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  if exists(select 1 from members where user_id = auth.uid()) then raise exception 'ALREADY_IN_CLUB'; end if;
+  if char_length(trim(coalesce(my_name,''))) < 2 then raise exception 'NAME_REQUIRED'; end if;
+  if want_role not in ('president','vp','secretary','treasurer','member') then raise exception 'BAD_ROLE'; end if;
+  if want_head and (want_role <> 'member' or com_key is null) then raise exception 'BAD_ROLE'; end if;
+  perform set_config('leotrack.bootstrap', '1', true);
+  if coalesce(trim(code),'') <> '' then
+    select id into c from clubs where join_code = upper(trim(code));
+    if c is null then raise exception 'UNKNOWN_CODE'; end if;
+    st := 'active';
+  else
+    if char_length(trim(coalesce(club_name,''))) < 2 then raise exception 'CLUB_REQUIRED'; end if;
+    c := find_club(club_name);
+    st := 'pending';
+  end if;
+  if c is null then
+    if want_role <> 'president' then raise exception 'CLUB_NOT_FOUND'; end if;
+    insert into clubs(name) values (trim(club_name)) returning id into c;
+    insert into members(club_id, email, name, role) values (c, auth.email(), trim(my_name), 'president') returning id into mid;
+    update members set user_id = auth.uid() where id = mid;
+    insert into commissions(club_id, key, name_fr, name_en, name_ar, color, icon, position) values
+      (c,'social','Œuvres sociales','Social work','الأعمال الاجتماعية','#ff6f9c','heart',1),
+      (c,'rh','Ressources humaines','Human resources','الموارد البشرية','#7ad7ff','users',2),
+      (c,'fin','Finance et sponsoring','Finance & sponsoring','المالية والرعاية','#ffc21a','coin',3),
+      (c,'media','Média','Media','الإعلام','#b89cff','cam',4);
+    perform set_config('leotrack.bootstrap', '', true);
+    return json_build_object('club_id', c, 'status', 'created');
+  end if;
+  if want_role <> 'member' and exists(select 1 from members where club_id = c and role = want_role) then raise exception 'ROLE_TAKEN'; end if;
+  if com_key is not null then
+    select id into cid from commissions where club_id = c and key = com_key;
+    if cid is null then raise exception 'BAD_COMMISSION'; end if;
+    if want_head and exists(select 1 from commissions where id = cid and head_id is not null) then raise exception 'HEAD_TAKEN'; end if;
+  end if;
+  insert into members(club_id, email, name, role, status, commission_id) values (c, auth.email(), trim(my_name), want_role, st, cid) returning id into mid;
+  update members set user_id = auth.uid() where id = mid;
+  if want_head then update commissions set head_id = mid where id = cid; end if;
+  perform set_config('leotrack.bootstrap', '', true);
+  return json_build_object('club_id', c, 'status', case when st = 'active' then 'joined' else 'pending' end);
+end $$;
+
+revoke execute on all functions in schema public from public, anon;
+grant execute on function me_member(), my_club(), my_member_id(), my_role(), has_role(text[]), is_head_of(uuid),
+  claim_membership(), join_or_create_club(text,text,text,text,text,boolean), club_lookup(text,text),
+  my_pending_club(), cancel_pending(), move_member(uuid,uuid), attendance_summary(), commission_rates(),
+  current_checkin_code(uuid), checkin(uuid,text), add_vest_stock(int), choose_commission(uuid) to authenticated;

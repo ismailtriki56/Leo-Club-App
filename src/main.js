@@ -103,7 +103,8 @@ function toast(msg, undo) { $('#toastMsg').textContent = msg; const u = $('#undo
 function copyText(txt, msg) { const fb = () => modal(`<div class="f"><textarea rows="6" readonly>${esc(txt)}</textarea></div><div class="acts"><button class="btn" data-act="close" type="button">${esc(t('close'))}</button></div>`); try { navigator.clipboard.writeText(txt).then(() => toast(msg), fb); } catch (e) { fb(); } }
 function modal(h) { $('#sheet').innerHTML = h; $('#ov').classList.add('open'); const f = $('#sheet').querySelector('input:not([type=radio]),select,textarea,button'); f && f.focus(); }
 function closeModal() { $('#ov').classList.remove('open'); clearInterval(qrTimer); stopScan(); }
-const errMsg = (e) => (e && e.message ? e.message : String(e));
+const ERRMAP = [['members_one_per_role', 'roleTaken'], ['ROLE_TAKEN', 'roleTaken'], ['HEAD_TAKEN', 'headTaken'], ['commissions_one_head', 'headTaken'], ['HEAD_NOT_IN_COMMISSION', 'headNotIn'], ['CLUB_NOT_FOUND', 'clubNotFound'], ['UNKNOWN_CODE', 'badClubCode'], ['Unknown club code', 'badClubCode'], ['ALREADY_IN_CLUB', 'alreadyIn'], ['Only the president', 'onlyPres'], ['cannot change your own role', 'ownRole']];
+const errMsg = (e) => { const m = e && e.message ? e.message : String(e); const hit = ERRMAP.find(([k]) => m.includes(k)); return hit ? t(hit[1]) : m; };
 
 /* ---------------- data ---------------- */
 async function q(p) { const { data, error } = await p; if (error) throw error; return data; }
@@ -131,7 +132,7 @@ async function load() {
     club,
     coms: coms.map((c) => ({ id: c.id, key: c.key, icon: c.icon, color: c.color, head: c.head_id, name: { fr: c.name_fr, en: c.name_en, ar: c.name_ar } })),
     members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, linked: !!m.user_id })),
-    pending: members.filter((m) => m.status === 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email })),
+    pending: members.filter((m) => m.status === 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id })),
     events: evs,
     sum: Object.fromEntries(sum.map((s) => [s.event_id, { p: s.p, e: s.e, a: s.a, n: s.p + s.e + s.a }])),
     rates: Object.fromEntries(rates.map((r) => [r.commission_id, r])),
@@ -168,7 +169,7 @@ setInterval(() => { if (!document.hidden && phase === 'app' && Date.now() - last
 
 async function act(promise, okMsg, after) {
   try { const r = await promise; if (r && r.error) throw r.error; await load(); render(); if (after) after(); if (okMsg) toast(okMsg); return true; }
-  catch (e) { toast(t('error') + ' — ' + errMsg(e)); return false; }
+  catch (e) { const m = errMsg(e); toast(ERRMAP.some(([, k]) => t(k) === m) ? m : t('error') + ' — ' + m); return false; }
 }
 async function delRow(table, row, label) {
   const ok = await act(sb.from(table).delete().eq('id', row.id), null);
@@ -197,19 +198,33 @@ function vLogin() {
       : `<form class="f" id="fCode"><label for="l_code">${esc(t('codeL'))}<input id="l_code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required style="text-align:center;font:800 30px Sora,sans-serif;letter-spacing:.3em;direction:ltr"></label>${L.err ? `<p class="err" style="text-align:center">${esc(L.err)}</p>` : ''}<p style="text-align:center;margin:0;color:var(--mut);font-size:14px">${esc(t('orLink'))}</p><button class="btn" type="submit" style="width:100%" ${L.busy ? 'disabled' : ''}>${esc(t('enter'))}</button><button class="btn gh" type="button" data-act="lback">${esc(t('back'))}</button></form>`}
  </div></div>`;
 }
+const COMS_DEF = [['social', '#ff6f9c', 'heart', { fr: 'Œuvres sociales', en: 'Social work', ar: 'الأعمال الاجتماعية' }], ['rh', '#7ad7ff', 'users', { fr: 'Ressources humaines', en: 'Human resources', ar: 'الموارد البشرية' }], ['fin', '#ffc21a', 'coin', { fr: 'Finance et sponsoring', en: 'Finance & sponsoring', ar: 'المالية والرعاية' }], ['media', '#b89cff', 'cam', { fr: 'Média', en: 'Media', ar: 'الإعلام' }]];
+const ONB = { step: 1, name: '', club: '', code: '', info: null, role: '', com: '' };
 function vOnboard() {
-  const code = savedJoin();
-  return `<div class="login"><div class="card" style="width:min(520px,100%);text-align:start">
+  const code = ONB.code || savedJoin();
+  if (ONB.step === 1) return `<div class="login"><div class="card" style="width:min(520px,100%);text-align:start">
  <div style="text-align:center">${LOGO(64)}<h1 style="font-size:34px">${esc(t('noClubT'))}</h1><p style="color:var(--mut);margin:0 0 6px">${esc(t('onbB'))}</p></div>
- <form class="f" id="fClub" style="margin-top:18px">
- <label for="c_me">${esc(t('yourName'))}<input id="c_me" required minlength="2" maxlength="80" autocomplete="name"></label>
- ${code ? `<label for="c_code">${esc(t('joinCodeL'))}<input id="c_code" value="${esc(code)}" style="text-transform:uppercase;letter-spacing:.2em;font-weight:800"></label><input type="hidden" id="c_name" value="-">`
-   : `<label for="c_name">${esc(t('clubName'))}<input id="c_name" required minlength="2" maxlength="120" placeholder="Leo Club …"></label><label for="c_code">${esc(t('joinCodeOpt'))}<input id="c_code" maxlength="8" style="text-transform:uppercase;letter-spacing:.2em;font-weight:800"></label>`}
- <p class="note" style="margin:0">${esc(t('onbHow'))}</p>
+ <form class="f" id="fOnb1" style="margin-top:18px">
+ <label for="c_me">${esc(t('yourName'))}<input id="c_me" required minlength="2" maxlength="80" autocomplete="name" value="${esc(ONB.name)}"></label>
+ ${code ? `<label for="c_code">${esc(t('joinCodeL'))}<input id="c_code" value="${esc(code)}" style="text-transform:uppercase;letter-spacing:.2em;font-weight:800"></label>`
+   : `<label for="c_name">${esc(t('clubName'))}<input id="c_name" required minlength="2" maxlength="120" placeholder="Leo Club …" value="${esc(ONB.club)}"></label><label for="c_code">${esc(t('joinCodeOpt'))}<input id="c_code" maxlength="8" style="text-transform:uppercase;letter-spacing:.2em;font-weight:800"></label>`}
  <button class="btn" type="submit" style="width:100%">${esc(t('continue'))}</button></form>
- <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button></div>
- </div></div>`;
+ <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button></div></div></div>`;
+  const inf = ONB.info, taken = new Set(inf.taken || []), heads = new Set(inf.heads || []);
+  const roles = [['president'], ['vp'], ['secretary'], ['treasurer'], ['head'], ['member']].map(([r]) => {
+    const dis = !inf.exists ? r !== 'president' : taken.has(r);
+    return `<label class="rolec ${dis ? 'off' : ''}"><input type="radio" name="role" value="${r}" ${ONB.role === r ? 'checked' : ''} ${dis ? 'disabled' : ''} required><span><b>${esc(t(r === 'head' ? 'r_headOpt' : 'r_' + r))}</b>${dis ? `<small>${esc(inf.exists ? t('taken') : t('needPres'))}</small>` : ''}</span></label>`;
+  }).join('');
+  const needCom = ONB.role === 'head' || ONB.role === 'member';
+  return `<div class="login"><div class="card" style="width:min(560px,100%);text-align:start">
+ <span class="pill ${inf.exists ? 'ok' : 'g'}">${esc(inf.exists ? t('foundClub') : t('newClub'))}</span><h1 style="font-size:30px;margin:10px 0 6px">${esc(inf.name)}</h1>
+ ${inf.exists ? '' : `<p style="color:var(--mut);margin:0">${esc(t('newClubNote'))}</p>`}
+ <form class="f" id="fOnb2" style="margin-top:16px"><div style="font-size:13.5px;font-weight:700;color:var(--mut)">${esc(t('chooseRole'))}</div><div class="roles">${roles}</div>
+ ${needCom && inf.exists ? `<label for="c_com">${esc(t(ONB.role === 'head' ? 'headOf' : 'comOpt'))}<select id="c_com" ${ONB.role === 'head' ? 'required' : ''}>${ONB.role === 'member' ? `<option value="">${esc(t('comLater'))}</option>` : `<option value="">—</option>`}${COMS_DEF.map(([k, , , n]) => { const off = ONB.role === 'head' && heads.has(k); return `<option value="${k}" ${off ? 'disabled' : ''} ${ONB.com === k ? 'selected' : ''}>${esc(n[UI.lang] || n.fr)}${off ? ' — ' + esc(t('taken')) : ''}</option>`; }).join('')}</select></label>` : ''}
+ <p class="note" style="margin:0">${esc(t(inf.viaCode ? 'onbCode' : inf.exists ? 'onbApprove' : 'onbCreate'))}</p>
+ <button class="btn" type="submit" style="width:100%">${esc(t(inf.exists ? 'joinBtn' : 'createBtn'))}</button><button class="btn gh" type="button" data-act="onbBack">${esc(t('back'))}</button></form></div></div>`;
 }
+(() => { const st = document.createElement('style'); st.textContent = '.roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.rolec{position:relative;display:block;cursor:pointer}.rolec input{position:absolute;opacity:0;width:1px;height:1px}.rolec span{display:flex;flex-direction:column;justify-content:center;min-height:56px;padding:10px 14px;border-radius:16px;background:rgba(255,255,255,.07);border:2px solid transparent;color:#fff}.rolec span b{font-size:15px}.rolec span small{font-size:12px;color:var(--bad);font-weight:700}.rolec input:checked+span{border-color:var(--g);background:rgba(255,194,26,.16)}.rolec input:focus-visible+span{outline:3px solid var(--g)}.rolec.off{cursor:not-allowed;opacity:.5}'; document.head.appendChild(st); })();
 function vPending() {
   return `<div class="login"><div class="card" style="width:min(480px,100%)">${LOGO(64)}<h1 style="font-size:32px">${esc(t('pendingT'))}</h1>
  <p style="color:var(--mut)">${esc(t('pendingB', { club: pendingClub || '…' }))}</p><div class="spin" style="margin:18px auto"></div>
@@ -222,7 +237,7 @@ function inviteCard() {
 }
 function requestsCard() {
   if (!S.pending.length) return '';
-  return `<section class="card" style="margin-top:14px;border-color:var(--g)"><h2>${esc(t('requests'))}<span class="pill g">${S.pending.length}</span></h2><div class="list">${S.pending.map((m) => `<div class="row" style="flex-wrap:wrap">${av(m)}<div class="grow" style="min-width:150px"><b>${esc(m.name)}</b><small>${esc(m.email)}</small></div><button class="btn" type="button" data-act="acceptReq" data-id="${m.id}" style="min-height:40px">${I.ok}${esc(t('accept'))}</button><button class="btn gh" type="button" data-act="refuseReq" data-id="${m.id}" style="min-height:40px">${esc(t('refuse'))}</button></div>`).join('')}</div></section>`;
+  return `<section class="card" style="margin-top:14px;border-color:var(--g)"><h2>${esc(t('requests'))}<span class="pill g">${S.pending.length}</span></h2><div class="list">${S.pending.map((m) => `<div class="row" style="flex-wrap:wrap">${av(m)}<div class="grow" style="min-width:150px"><b>${esc(m.name)}</b><small>${esc(m.email)} · ${esc(m.role !== 'member' ? t('r_' + m.role) : headOf(m.id) ? t('r_head') : t('r_member'))}${com(m.com) ? ' · ' + esc(tr(com(m.com).name)) : ''}</small></div><button class="btn" type="button" data-act="acceptReq" data-id="${m.id}" style="min-height:40px">${I.ok}${esc(t('accept'))}</button><button class="btn gh" type="button" data-act="refuseReq" data-id="${m.id}" style="min-height:40px">${esc(t('refuse'))}</button></div>`).join('')}</div></section>`;
 }
 
 /* ---------------- views ---------------- */
@@ -317,7 +332,7 @@ function vStats() {
  <div style="position:relative;margin-bottom:12px"><span style="position:absolute;inset-inline-start:14px;top:13px;color:var(--mut)">${I.search.replace('<svg', '<svg width="20" height="20"')}</span><input id="q" type="search" value="${esc(UI.q)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('search'))}" style="width:100%;font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:999px;padding:12px 16px;padding-inline-start:44px;min-height:46px"></div>
  <div class="list">${list.map(({ m, s }) => { const c = com(m.com); return `<button class="row" type="button" data-act="mem" data-id="${m.id}"><span class="num" style="width:22px;color:var(--mut);font-size:14px">${all.findIndex((x) => x.m.id === m.id) + 1}</span>${av(m, s.rate >= 80 ? 'g' : '')}<div class="grow"><b>${esc(m.name)}</b><small>${c ? `<span class="cdot" style="background:${esc(c.color)};width:8px;height:8px;margin-inline-end:5px"></span>${esc(tr(c.name))}` : esc(roleLbl(m))}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div><b class="num" style="font-size:20px">${s.rate ?? '–'}${s.rate != null ? '%' : ''}</b></button>`; }).join('')}</div></section>`;
 }
-function roleOpts(cur) { return ['member', 'vp', 'secretary', 'treasurer'].concat(role() === 'president' || cur === 'president' ? ['president'] : []).map((r) => `<option value="${r}" ${r === cur ? 'selected' : ''}>${esc(t('r_' + r))}</option>`).join(''); }
+function roleOpts(cur) { const takenR = new Set(S.members.concat(S.pending.map((p) => ({ role: p.role }))).map((m) => m.role)); return ['member', 'vp', 'secretary', 'treasurer'].concat(role() === 'president' || cur === 'president' ? ['president'] : []).map((r) => { const off = r !== 'member' && r !== cur && takenR.has(r); return `<option value="${r}" ${r === cur ? 'selected' : ''} ${off ? 'disabled' : ''}>${esc(t('r_' + r))}${off ? ' — ' + esc(t('taken')) : ''}</option>`; }).join(''); }
 function comSelect(m, attr) { return `<option value="">${esc(t('noCom'))}</option>` + S.coms.map((c) => `<option value="${c.id}" ${c.id === m.com ? 'selected' : ''}>${esc(tr(c.name))}</option>`).join(''); }
 function manageCard() {
   const lockPres = (m) => m.id === ME.id || (m.role === 'president' && role() !== 'president');
@@ -567,6 +582,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'logout') { clearInterval(pollTimer); closeModal(); if (live) { sb.removeChannel(live); live = null; } await sb.auth.signOut(); ME = null; S = null; phase = 'login'; UI.login = { step: 1, email: '', err: '' }; location.hash = ''; render(); return; }
   if (a === 'retryClaim') { enter(); return; }
   if (a === 'goMe') { location.hash = '#me'; return; }
+  if (a === 'onbBack') { ONB.step = 1; render(); return; }
   if (a === 'cancelReq') { clearInterval(pollTimer); await sb.rpc('cancel_pending'); try { localStorage.removeItem(JOIN_KEY); } catch (e) { } enter(); return; }
   if (a === 'acceptReq') { await act(sb.from('members').update({ status: 'active' }).eq('id', id), t('saved')); return; }
   if (a === 'refuseReq') { await act(sb.from('members').delete().eq('id', id), t('deleted')); return; }
@@ -606,6 +622,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   const el = e.target;
+  if (el.name === 'role' && $('#fOnb2')) { ONB.role = el.value; ONB.com = ''; render(); return; }
+  if (el.id === 'c_com') { ONB.com = el.value; return; }
   if (el.id === 'f_w' && $('#f_nl')) { const o = !el.value; $('#f_nl').hidden = !o; $('#f_n').required = o; }
   if (el.dataset.actSel === 'role') { await act(sb.from('members').update({ role: el.value }).eq('id', el.dataset.id), t('saved')); return; }
   if (el.dataset.actSel === 'mcom') { await act(sb.rpc('move_member', { mid: el.dataset.id, cid: el.value || null }), t('saved')); return; }
@@ -626,10 +644,18 @@ document.addEventListener('submit', async (e) => {
       if (error) { UI.login.err = t('badCode'); UI.login.busy = false; render(); return; }
       return;
     }
-    if (f.id === 'fClub') {
-      const { data, error } = await sb.rpc('join_or_create_club', { club_name: v('c_name') || '', my_name: v('c_me'), code: (v('c_code') || '').trim().toUpperCase() || null });
-      if (error) { toast(/Unknown club code/.test(error.message) ? t('badClubCode') : t('error') + ' — ' + errMsg(error)); if (btn) btn.disabled = false; return; }
-      await enter(); toast(t(data.status === 'created' ? 'clubCreated' : data.status === 'joined' ? 'clubJoined' : 'reqSent')); return;
+    if (f.id === 'fOnb1') {
+      ONB.name = (v('c_me') || '').trim(); ONB.club = (v('c_name') || '').trim(); ONB.code = (v('c_code') || '').trim().toUpperCase();
+      const { data, error } = await sb.rpc('club_lookup', { club_name: ONB.club, code: ONB.code || null });
+      if (error) { toast(errMsg(error)); if (btn) btn.disabled = false; return; }
+      ONB.info = { ...data, viaCode: !!ONB.code }; ONB.role = data.exists ? '' : 'president'; ONB.step = 2; render(); return;
+    }
+    if (f.id === 'fOnb2') {
+      const r = (f.querySelector('input[name=role]:checked') || {}).value; if (!r) { toast(t('chooseRole')); if (btn) btn.disabled = false; return; }
+      const ck = v('c_com') || null;
+      const { data, error } = await sb.rpc('join_or_create_club', { club_name: ONB.club, my_name: ONB.name, code: ONB.code || null, want_role: r === 'head' ? 'member' : r, com_key: ck, want_head: r === 'head' });
+      if (error) { toast(errMsg(error)); if (btn) btn.disabled = false; if (/ROLE_TAKEN|HEAD_TAKEN/.test(error.message)) { const { data: d2 } = await sb.rpc('club_lookup', { club_name: ONB.club, code: ONB.code || null }); if (d2) { ONB.info = { ...d2, viaCode: !!ONB.code }; ONB.role = ''; render(); } } return; }
+      ONB.step = 1; await enter(); toast(t(data.status === 'created' ? 'clubCreated' : data.status === 'joined' ? 'clubJoined' : 'reqSent')); return;
     }
     if (f.id === 'fCheck') { await doCheckin(f.dataset.ev, v('ck')); if (btn) btn.disabled = false; return; }
     let p = null, msg = t('saved');
