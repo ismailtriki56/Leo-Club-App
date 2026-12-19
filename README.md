@@ -24,3 +24,6 @@ Club management web app for Leo clubs: attendance with QR check-in, cotisations,
 
 ## Publish an update
 Drag the `dist` folder onto the Deploys page of the project on app.netlify.com.
+
+## Demo version (fictional data)
+`npx vite build -c vite.demo.config.js` makes `dist-demo/index.html`: one self-contained page with a fictional club, a role picker instead of email sign-in, and no connection to Supabase. Handy for presentations.

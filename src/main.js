@@ -2,10 +2,12 @@ import { createClient } from '@supabase/supabase-js';
 import qrcode from 'qrcode-generator';
 import jsQR from 'jsqr';
 import { T } from './i18n.js';
+import { createMock, demoSignIn, demoPeople, resetDemo } from './mock.js';
 
 const SB_URL = import.meta.env.VITE_SUPABASE_URL;
 const SB_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
-const sb = createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+const DEMO = !!import.meta.env.VITE_DEMO;
+const sb = DEMO ? createMock() : createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
 
 /* ---------------- icons ---------------- */
 const P = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
@@ -192,7 +194,13 @@ const empty = (k) => `<p class="empty">${esc(t(k))}</p>`;
 /* ---------------- login & onboarding ---------------- */
 // Gmail ignores dots and +tags: ismail.triki@gmail.com and ismailtriki@gmail.com are the same inbox, so treat them as one account.
 function normEmail(e) { let [u, d] = String(e || '').trim().toLowerCase().split('@'); if (!d) return String(e || '').trim().toLowerCase(); if (d === 'googlemail.com') d = 'gmail.com'; if (d === 'gmail.com') u = u.split('+')[0].replace(/\./g, ''); return u + '@' + d; }
+function vDemoLogin() {
+  return `<div class="login"><div class="card" style="width:min(520px,100%)">${LOGO(76)}<h1>LeoTrack</h1><span class="pill g">${esc(t('demoTag'))}</span><p style="color:var(--mut);margin:12px 0 18px">${esc(t('demoB'))}</p>
+ <div class="list">${demoPeople().map((p) => `<button class="row" type="button" data-act="demoAs" data-id="${p.id}"><div class="av g">${esc(ini(p.name))}</div><div class="grow" style="text-align:start"><b>${esc(p.role === 'head' ? t('r_head') : t('r_' + p.role))}${p.com ? ' · ' + esc(p.com) : ''}</b><small>${esc(p.name)}</small></div>${I.out.replace('<svg', '<svg width="20" height="20" style="transform:scaleX(-1)"')}</button>`).join('')}</div>
+ <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="demoReset">${esc(t('demoReset'))}</button></div></div></div>`;
+}
 function vLogin() {
+  if (DEMO) return vDemoLogin();
   const L = UI.login;
   return `<div class="login"><div class="card">
  ${LOGO(84)}<h1>LeoTrack</h1><p style="color:var(--mut);margin:0">${esc(L.step === 1 ? t('signin') : t('codeSent', { e: L.email }))}</p>
@@ -539,7 +547,7 @@ function render() {
     $('#main').innerHTML = phase === 'login' ? vLogin() : phase === 'onboard' ? vOnboard() : phase === 'pending' ? vPending() : `<div style="min-height:60vh;display:grid;place-items:center"><div class="spin"></div></div>`;
     return;
   }
-  $('#clubName').textContent = S.club.name;
+  $('#clubName').textContent = S.club.name + (DEMO ? ' · ' + t('demoTag') : '');
   $('#meBtn').hidden = false; $('#meBtn').innerHTML = `<span class="av g" style="width:40px;height:40px">${esc(ini(ME.name))}</span>`; $('#meBtn').setAttribute('aria-label', t('me'));
   $('#tabs').hidden = false; $('#tabs').innerHTML = ACCESS[role()].map((v) => `<a href="#${v}" aria-label="${esc(t(v))}" title="${esc(t(v))}" ${v === UI.view ? 'aria-current="page"' : ''}>${I[v]}<span>${esc(t(v))}</span></a>`).join('');
   $('#main').innerHTML = { home: vHome, events: vEvents, coms: vComs, stats: vStats, dues: vDues, vests: vVests, budget: vBudget, board: vBoard, me: vMe }[UI.view]();
@@ -584,6 +592,8 @@ document.addEventListener('click', async (ev) => {
   if (a === 'logout') { clearInterval(pollTimer); closeModal(); if (live) { sb.removeChannel(live); live = null; } await sb.auth.signOut(); ME = null; S = null; phase = 'login'; UI.login = { step: 1, email: '', err: '' }; location.hash = ''; render(); return; }
   if (a === 'retryClaim') { enter(); return; }
   if (a === 'goMe') { location.hash = '#me'; return; }
+  if (a === 'demoAs') { demoSignIn(id); return; }
+  if (a === 'demoReset') { resetDemo(); render(); toast(t('resetDone')); return; }
   if (a === 'onbBack') { ONB.step = 1; render(); return; }
   if (a === 'cancelReq') { clearInterval(pollTimer); await sb.rpc('cancel_pending'); try { localStorage.removeItem(JOIN_KEY); } catch (e) { } enter(); return; }
   if (a === 'acceptReq') { await act(sb.from('members').update({ status: 'active' }).eq('id', id), t('saved')); return; }
@@ -689,8 +699,8 @@ function loop(now) {
 if (!still) requestAnimationFrame(loop);
 
 /* ---------------- boot ---------------- */
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => { });
-if (!SB_URL || !SB_KEY) { $('#main').innerHTML = '<p style="padding:40px">Missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY.</p>'; }
+if (!DEMO && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => { });
+if (!DEMO && (!SB_URL || !SB_KEY)) { $('#main').innerHTML = '<p style="padding:40px">Missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY.</p>'; }
 else {
   { const ck = location.hash.match(/^#checkin\/([0-9a-f-]{36})\/(\d{4})$/i); if (ck) pendingCheckin = { eid: ck[1], code: ck[2] }; }
   { const jn = location.hash.match(/^#join\/([A-Za-z0-9]{4,10})$/); if (jn) { try { localStorage.setItem(JOIN_KEY, jn[1].toUpperCase()); } catch (e) { } try { history.replaceState(null, '', '#home'); } catch (e) { } } }
