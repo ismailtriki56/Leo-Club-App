@@ -190,6 +190,8 @@ const av = (m, cls = '') => `<div class="av ${cls}" title="${esc(m.name)}">${esc
 const empty = (k) => `<p class="empty">${esc(t(k))}</p>`;
 
 /* ---------------- login & onboarding ---------------- */
+// Gmail ignores dots and +tags: ismail.triki@gmail.com and ismailtriki@gmail.com are the same inbox, so treat them as one account.
+function normEmail(e) { let [u, d] = String(e || '').trim().toLowerCase().split('@'); if (!d) return String(e || '').trim().toLowerCase(); if (d === 'googlemail.com') d = 'gmail.com'; if (d === 'gmail.com') u = u.split('+')[0].replace(/\./g, ''); return u + '@' + d; }
 function vLogin() {
   const L = UI.login;
   return `<div class="login"><div class="card">
@@ -634,7 +636,7 @@ document.addEventListener('submit', async (e) => {
   const btn = f.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
   try {
     if (f.id === 'fLogin') {
-      const em = (v('l_email') || '').trim().toLowerCase(); UI.login = { step: 1, email: em, err: '', busy: true }; render();
+      const em = normEmail(v('l_email')); UI.login = { step: 1, email: em, err: '', busy: true }; render();
       const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } });
       UI.login = error ? { step: 1, email: em, err: errMsg(error), busy: false } : { step: 2, email: em, err: '', busy: false }; render(); const c = $('#l_code') || $('#l_email'); c && c.focus(); return;
     }
@@ -664,7 +666,7 @@ document.addEventListener('submit', async (e) => {
     if (f.id === 'fAnn') p = sb.from('announcements').insert({ club_id, title: v('f_t'), body: v('f_b') || '', pinned: $('#f_pin').checked });
     if (f.id === 'fTask') p = sb.from('tasks').insert({ club_id, title: v('f_t'), commission_id: v('f_c') || null, assignee_id: v('f_w') || null, due: v('f_d') });
     if (f.id === 'fTx') { const n = Math.abs(parseFloat(v('f_a')) || 0); p = sb.from('transactions').insert({ club_id, label: v('f_t'), amount: v('f_k') === 'in' ? n : -n, category: v('f_c'), date: v('f_d') }); }
-    if (f.id === 'fMem') p = sb.from('members').insert({ club_id, name: v('f_t').trim(), email: v('f_e').trim().toLowerCase(), role: v('f_r'), commission_id: v('f_c') || null });
+    if (f.id === 'fMem') p = sb.from('members').insert({ club_id, name: v('f_t').trim(), email: normEmail(v('f_e')), role: v('f_r'), commission_id: v('f_c') || null });
     if (f.id === 'fSell') { const sz = (f.querySelector('input[name=sz]:checked') || {}).value || 'M'; p = sb.from('vest_sales').insert({ club_id, date: v('f_d'), member_id: v('f_w') || null, buyer_name: v('f_w') ? '' : v('f_n') || '', size: sz, qty: Math.max(1, parseInt(v('f_q')) || 1), paid: $('#f_pd').checked }); }
     if (f.id === 'fStock') p = sb.rpc('add_vest_stock', { n: Math.max(1, parseInt(v('f_q')) || 0) });
     if (f.id === 'fRole') { const mm = mem(f.dataset.id), nc = v('f_c') || null; const r1 = await sb.from('members').update({ role: v('f_r'), name: v('f_n').trim() }).eq('id', f.dataset.id); if (r1.error) throw r1.error; p = (nc !== (mm.com || null)) ? sb.rpc('move_member', { mid: f.dataset.id, cid: nc }) : Promise.resolve({}); }
