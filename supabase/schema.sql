@@ -359,3 +359,95 @@ do $$ declare t text; begin
     end if;
   end loop;
 end $$;
+
+-- ============ AUTO-JOIN (Dec 2026) ============
+-- Every club has an invite code; memberships can be 'pending' until the bureau accepts them.
+create extension if not exists pg_trgm with schema extensions;
+alter table clubs add column if not exists join_code text;
+update clubs set join_code = upper(substr(encode(extensions.gen_random_bytes(6),'hex'),1,6)) where join_code is null;
+alter table clubs alter column join_code set default upper(substr(encode(extensions.gen_random_bytes(6),'hex'),1,6));
+create unique index if not exists clubs_join_code on clubs (join_code);
+alter table members add column if not exists status text not null default 'active';
+alter table members drop constraint if exists members_status_check;
+alter table members add constraint members_status_check check (status in ('active','pending'));
+
+-- Only ACTIVE memberships give access
+create or replace function me_member() returns members language sql stable security definer set search_path = public, extensions as $$
+  select * from members where user_id = auth.uid() and status = 'active' limit 1 $$;
+create or replace function my_club() returns uuid language sql stable security definer set search_path = public, extensions as $$
+  select club_id from members where user_id = auth.uid() and status = 'active' limit 1 $$;
+create or replace function my_member_id() returns uuid language sql stable security definer set search_path = public, extensions as $$
+  select id from members where user_id = auth.uid() and status = 'active' limit 1 $$;
+create or replace function my_role() returns text language sql stable security definer set search_path = public, extensions as $$
+  select role from members where user_id = auth.uid() and status = 'active' limit 1 $$;
+create or replace function has_role(variadic roles text[]) returns boolean language sql stable security definer set search_path = public, extensions as $$
+  select coalesce((select role = any(roles) from members where user_id = auth.uid() and status = 'active' limit 1), false) $$;
+
+-- Club name matching: "Leo tanit sokra alpha" finds "Leo Club Tanit Soukra Alpha"
+create or replace function norm_club(n text) returns text language sql immutable set search_path = public, extensions as $$
+  select regexp_replace(regexp_replace(lower(translate(coalesce(n,''),'àâäéèêëîïôöùûüçÀÂÄÉÈÊËÎÏÔÖÙÛÜÇ','aaaeeeeiioouuucAAAEEEEIIOOUUUC')), '\m(leo|club|clubs|the)\M', '', 'g'), '[^a-z0-9]', '', 'g') $$;
+create or replace function find_club(n text) returns uuid language sql stable security definer set search_path = public, extensions as $$
+  select id from clubs
+  where norm_club(name) = norm_club(n) or similarity(norm_club(name), norm_club(n)) >= 0.45
+  order by (norm_club(name) = norm_club(n)) desc, similarity(norm_club(name), norm_club(n)) desc, created_at limit 1 $$;
+
+create or replace function claim_membership() returns members
+language plpgsql security definer set search_path = public, extensions as $$
+declare m members;
+begin
+  select * into m from members where user_id = auth.uid() limit 1;
+  if found then return m; end if;
+  perform set_config('leotrack.bootstrap', '1', true);
+  update members set user_id = auth.uid()
+   where id = (select id from members where lower(email) = lower(auth.email()) and user_id is null order by created_at limit 1)
+   returning * into m;
+  perform set_config('leotrack.bootstrap', '', true);
+  return m;
+end $$;
+
+-- First sign-in: join by invite code (active), join a matching club by name (pending), or create a new club (president).
+create or replace function join_or_create_club(club_name text, my_name text, code text default null) returns json
+language plpgsql security definer set search_path = public, extensions as $$
+declare c uuid; mid uuid; st text;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  if exists(select 1 from members where user_id = auth.uid()) then raise exception 'Already in a club'; end if;
+  if char_length(trim(coalesce(my_name,''))) < 2 then raise exception 'Name required'; end if;
+  perform set_config('leotrack.bootstrap', '1', true);
+  if coalesce(trim(code),'') <> '' then
+    select id into c from clubs where join_code = upper(trim(code));
+    if c is null then raise exception 'Unknown club code'; end if;
+    st := 'active';
+  else
+    if char_length(trim(coalesce(club_name,''))) < 2 then raise exception 'Club name required'; end if;
+    c := find_club(club_name);
+    st := 'pending';
+  end if;
+  if c is not null then
+    insert into members(club_id, email, name, role, status) values (c, auth.email(), trim(my_name), 'member', st) returning id into mid;
+    update members set user_id = auth.uid() where id = mid;
+    perform set_config('leotrack.bootstrap', '', true);
+    return json_build_object('club_id', c, 'status', case when st = 'active' then 'joined' else 'pending' end);
+  end if;
+  insert into clubs(name) values (trim(club_name)) returning id into c;
+  insert into members(club_id, email, name, role) values (c, auth.email(), trim(my_name), 'president') returning id into mid;
+  update members set user_id = auth.uid() where id = mid;
+  insert into commissions(club_id, key, name_fr, name_en, name_ar, color, icon, position) values
+    (c,'social','Œuvres sociales','Social work','الأعمال الاجتماعية','#ff6f9c','heart',1),
+    (c,'rh','Ressources humaines','Human resources','الموارد البشرية','#7ad7ff','users',2),
+    (c,'fin','Finance et sponsoring','Finance & sponsoring','المالية والرعاية','#ffc21a','coin',3),
+    (c,'media','Média','Media','الإعلام','#b89cff','cam',4);
+  perform set_config('leotrack.bootstrap', '', true);
+  return json_build_object('club_id', c, 'status', 'created');
+end $$;
+
+create or replace function my_pending_club() returns text language sql stable security definer set search_path = public, extensions as $$
+  select c.name from members m join clubs c on c.id = m.club_id where m.user_id = auth.uid() and m.status = 'pending' limit 1 $$;
+create or replace function cancel_pending() returns void language plpgsql security definer set search_path = public, extensions as $$
+begin delete from members where user_id = auth.uid() and status = 'pending'; end $$;
+
+revoke execute on all functions in schema public from public, anon;
+grant execute on function me_member(), my_club(), my_member_id(), my_role(), has_role(text[]), is_head_of(uuid),
+  claim_membership(), create_club(text,text), join_or_create_club(text,text,text), my_pending_club(), cancel_pending(),
+  move_member(uuid,uuid), attendance_summary(), commission_rates(), current_checkin_code(uuid), checkin(uuid,text),
+  add_vest_stock(int), choose_commission(uuid) to authenticated;

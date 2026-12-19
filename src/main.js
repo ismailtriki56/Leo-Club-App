@@ -52,7 +52,9 @@ const SIZES = ['S', 'M', 'L', 'XL'];
 const UI = { lang: 'fr', view: 'home', q: '', taskF: 'mine', duesM: null, bTab: 'ann', login: { step: 1, email: '', err: '', busy: false } };
 try { const u = JSON.parse(localStorage.getItem('leotrack.ui')); if (u) Object.assign(UI, { lang: u.lang || 'fr', taskF: u.taskF || 'mine', bTab: u.bTab || 'ann' }); } catch (e) { }
 const saveUI = () => { try { localStorage.setItem('leotrack.ui', JSON.stringify({ lang: UI.lang, taskF: UI.taskF, bTab: UI.bTab })); } catch (e) { } };
-let session = null, ME = null, S = null, phase = 'boot', pendingCheckin = null;
+let session = null, ME = null, S = null, phase = 'boot', pendingCheckin = null, pendingClub = '', pollTimer = null;
+const JOIN_KEY = 'leotrack.join';
+const savedJoin = () => { try { return localStorage.getItem(JOIN_KEY) || ''; } catch (e) { return ''; } };
 
 /* ---------------- helpers ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -110,7 +112,7 @@ async function load() {
   const [club, coms, members, events, att, dues, tx, sales, tasks, ann, sum, rates] = await Promise.all([
     q(sb.from('clubs').select('*').eq('id', cid).single()),
     q(sb.from('commissions').select('*').order('position')),
-    q(sb.from('members').select('id,name,email,role,commission_id,user_id').order('name')),
+    q(sb.from('members').select('id,name,email,role,commission_id,user_id,status').order('name')),
     q(sb.from('events').select('*').order('date')),
     q(sb.from('attendance').select('event_id,member_id,status')),
     q(sb.from('dues').select('member_id,month')),
@@ -128,7 +130,8 @@ async function load() {
   S = {
     club,
     coms: coms.map((c) => ({ id: c.id, key: c.key, icon: c.icon, color: c.color, head: c.head_id, name: { fr: c.name_fr, en: c.name_en, ar: c.name_ar } })),
-    members: members.map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, linked: !!m.user_id })),
+    members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, linked: !!m.user_id })),
+    pending: members.filter((m) => m.status === 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email })),
     events: evs,
     sum: Object.fromEntries(sum.map((s) => [s.event_id, { p: s.p, e: s.e, a: s.a, n: s.p + s.e + s.a }])),
     rates: Object.fromEntries(rates.map((r) => [r.commission_id, r])),
@@ -195,14 +198,31 @@ function vLogin() {
  </div></div>`;
 }
 function vOnboard() {
-  return `<div class="login"><div class="card" style="width:min(520px,100%)">
- ${LOGO(64)}<h1 style="font-size:34px">${esc(t('noClubT'))}</h1><p style="color:var(--mut);margin:0 0 6px">${esc(t('noClubB', { e: session.user.email }))}</p>
- <form class="f" id="fClub" style="margin-top:22px;border-top:1px solid var(--line);padding-top:20px"><h3 style="font-size:18px">${esc(t('createClub'))}</h3>
- <label for="c_name">${esc(t('clubName'))}<input id="c_name" required minlength="2" placeholder="Leo Club …"></label>
- <label for="c_me">${esc(t('yourName'))}<input id="c_me" required minlength="2" autocomplete="name"></label>
- <button class="btn" type="submit" style="width:100%">${esc(t('createBtn'))}</button></form>
- <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="retryClaim">${esc(t('retry'))}</button><button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button></div>
+  const code = savedJoin();
+  return `<div class="login"><div class="card" style="width:min(520px,100%);text-align:start">
+ <div style="text-align:center">${LOGO(64)}<h1 style="font-size:34px">${esc(t('noClubT'))}</h1><p style="color:var(--mut);margin:0 0 6px">${esc(t('onbB'))}</p></div>
+ <form class="f" id="fClub" style="margin-top:18px">
+ <label for="c_me">${esc(t('yourName'))}<input id="c_me" required minlength="2" maxlength="80" autocomplete="name"></label>
+ ${code ? `<label for="c_code">${esc(t('joinCodeL'))}<input id="c_code" value="${esc(code)}" style="text-transform:uppercase;letter-spacing:.2em;font-weight:800"></label><input type="hidden" id="c_name" value="-">`
+   : `<label for="c_name">${esc(t('clubName'))}<input id="c_name" required minlength="2" maxlength="120" placeholder="Leo Club …"></label><label for="c_code">${esc(t('joinCodeOpt'))}<input id="c_code" maxlength="8" style="text-transform:uppercase;letter-spacing:.2em;font-weight:800"></label>`}
+ <p class="note" style="margin:0">${esc(t('onbHow'))}</p>
+ <button class="btn" type="submit" style="width:100%">${esc(t('continue'))}</button></form>
+ <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button></div>
  </div></div>`;
+}
+function vPending() {
+  return `<div class="login"><div class="card" style="width:min(480px,100%)">${LOGO(64)}<h1 style="font-size:32px">${esc(t('pendingT'))}</h1>
+ <p style="color:var(--mut)">${esc(t('pendingB', { club: pendingClub || '…' }))}</p><div class="spin" style="margin:18px auto"></div>
+ <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="cancelReq">${esc(t('cancelReq'))}</button><button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button></div></div></div>`;
+}
+function inviteURL() { return `${location.origin}${location.pathname}#join/${S.club.join_code}`; }
+function inviteCard() {
+  return `<section class="card" style="margin-top:14px"><h2>${esc(t('inviteT'))}<span class="pill g" style="letter-spacing:.15em">${esc(S.club.join_code || '')}</span></h2><p style="margin:-6px 0 12px;color:var(--mut);font-size:14px">${esc(t('inviteB'))}</p>
+ <div style="display:flex;gap:8px;flex-wrap:wrap"><input readonly value="${esc(inviteURL())}" aria-label="${esc(t('inviteT'))}" style="flex:1;min-width:200px;font-size:14px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:12px;padding:10px 12px;direction:ltr"><button class="btn" type="button" data-act="copyInvite">${I.copy}${esc(t('copyLink'))}</button></div></section>`;
+}
+function requestsCard() {
+  if (!S.pending.length) return '';
+  return `<section class="card" style="margin-top:14px;border-color:var(--g)"><h2>${esc(t('requests'))}<span class="pill g">${S.pending.length}</span></h2><div class="list">${S.pending.map((m) => `<div class="row" style="flex-wrap:wrap">${av(m)}<div class="grow" style="min-width:150px"><b>${esc(m.name)}</b><small>${esc(m.email)}</small></div><button class="btn" type="button" data-act="acceptReq" data-id="${m.id}" style="min-height:40px">${I.ok}${esc(t('accept'))}</button><button class="btn gh" type="button" data-act="refuseReq" data-id="${m.id}" style="min-height:40px">${esc(t('refuse'))}</button></div>`).join('')}</div></section>`;
 }
 
 /* ---------------- views ---------------- */
@@ -226,7 +246,8 @@ function vHome() {
   if (sees('budget')) tiles.push(tile(icoBox('budget'), esc(money(fin().bal)), t('balance')));
   else tiles.push(tile(icoBox('events'), upEv().length, t('upcoming')));
   const pick = !ME.com && role() === 'member' ? `<section class="card" style="margin-top:14px;border-color:var(--g)"><h2>${esc(t('chooseCom'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(t('chooseComB'))}</p><div class="g4">${S.coms.map((c) => `<button class="card comcard" type="button" data-act="pickCom" data-id="${c.id}" style="align-items:center;text-align:center">${comIco(c, 56)}<b>${esc(tr(c.name))}</b><small style="color:var(--mut)">${comMembers(c.id).length} ${esc(t('members').toLowerCase())}</small></button>`).join('')}</div></section>` : '';
-  return hero + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
+  const req = can('members') && S.pending.length ? `<a href="#stats" class="card" style="display:flex;align-items:center;gap:14px;margin-top:14px;text-decoration:none;color:inherit;border-color:var(--g)"><div class="ico">${I.users}</div><b style="flex:1">${esc(t('reqBanner', { n: S.pending.length }))}</b><span class="pill g">${esc(t('see'))}</span></a>` : '';
+  return hero + req + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
  <div class="g3">
   <section class="card span2"><h2>${esc(t('trend'))}</h2>${doneEv().length ? `<div class="chart" data-chart="trend" style="height:190px"></div>` : empty('noData')}</section>
   ${mc ? comCard(mc) : `<section class="card"><h2>${esc(first(ME.name))}<span class="pill g">${st.rate ?? '–'}${st.rate != null ? '%' : ''}</span></h2><div style="display:flex;align-items:center;gap:18px">${ring(st.rate, 96, 11, '#ffc21a', `<b>${st.p}</b>`)}<div class="list" style="flex:1;gap:6px">${['p', 'e', 'a'].map((k) => `<div style="display:flex;justify-content:space-between;gap:8px"><span><i class="c${k}" style="display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px"></i>${esc(t(k))}</span><b class="num" style="font-size:16px">${st[k]}</b></div>`).join('')}</div></div></section>`}
@@ -291,7 +312,7 @@ function vStats() {
  <section class="card span2"><h2>${esc(t('byEvent'))}</h2>${doneEv().length ? `<div class="chart" data-chart="events" style="height:230px"></div><div class="leg">${['p', 'e', 'a'].map((k) => `<span><i class="c${k}"></i>${esc(t(k))}</span>`).join('')}</div>` : empty('noData')}</section>
  <section class="card"><h2>${esc(t('coms'))}</h2>${S.coms.map((c) => { const r = S.rates[c.id], v = r && r.n ? Math.round((r.p / r.n) * 100) : 0; return `<div class="hb"><span style="display:flex;align-items:center;gap:8px"><span class="cdot" style="background:${esc(c.color)}"></span>${esc(tr(c.name).split(' ')[0])}</span><div class="t"><i style="width:${v}%;background:${esc(c.color)}"></i></div><b class="num" style="font-size:14px">${v}%</b></div>`; }).join('')}</section>
  </div>
- ${can('members') ? manageCard() : ''}
+ ${can('members') ? requestsCard() + inviteCard() + manageCard() : ''}
  <section class="card" style="margin-top:14px"><h2>${esc(t('members'))}<span class="pill">${S.members.length}</span></h2>
  <div style="position:relative;margin-bottom:12px"><span style="position:absolute;inset-inline-start:14px;top:13px;color:var(--mut)">${I.search.replace('<svg', '<svg width="20" height="20"')}</span><input id="q" type="search" value="${esc(UI.q)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('search'))}" style="width:100%;font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:999px;padding:12px 16px;padding-inline-start:44px;min-height:46px"></div>
  <div class="list">${list.map(({ m, s }) => { const c = com(m.com); return `<button class="row" type="button" data-act="mem" data-id="${m.id}"><span class="num" style="width:22px;color:var(--mut);font-size:14px">${all.findIndex((x) => x.m.id === m.id) + 1}</span>${av(m, s.rate >= 80 ? 'g' : '')}<div class="grow"><b>${esc(m.name)}</b><small>${c ? `<span class="cdot" style="background:${esc(c.color)};width:8px;height:8px;margin-inline-end:5px"></span>${esc(tr(c.name))}` : esc(roleLbl(m))}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div><b class="num" style="font-size:20px">${s.rate ?? '–'}${s.rate != null ? '%' : ''}</b></button>`; }).join('')}</div></section>`;
@@ -498,7 +519,7 @@ function render() {
   const fab = $('#fab');
   if (phase !== 'app') {
     $('#tabs').hidden = true; $('#meBtn').hidden = true; fab.hidden = true; $('#clubName').textContent = '';
-    $('#main').innerHTML = phase === 'login' ? vLogin() : phase === 'onboard' ? vOnboard() : `<div style="min-height:60vh;display:grid;place-items:center"><div class="spin"></div></div>`;
+    $('#main').innerHTML = phase === 'login' ? vLogin() : phase === 'onboard' ? vOnboard() : phase === 'pending' ? vPending() : `<div style="min-height:60vh;display:grid;place-items:center"><div class="spin"></div></div>`;
     return;
   }
   $('#clubName').textContent = S.club.name;
@@ -522,8 +543,15 @@ function route() {
 async function enter() {
   phase = 'boot'; render();
   try {
+    clearInterval(pollTimer);
     const m = await q(sb.rpc('claim_membership'));
     if (!m || !m.id) { phase = 'onboard'; render(); return; }
+    if (m.status === 'pending') {
+      pendingClub = (await sb.rpc('my_pending_club')).data || ''; phase = 'pending'; render();
+      pollTimer = setInterval(async () => { const r = await sb.rpc('claim_membership'); if (r.data && r.data.status === 'active') { clearInterval(pollTimer); enter(); } else if (!r.data || !r.data.id) { clearInterval(pollTimer); enter(); } }, 15000);
+      return;
+    }
+    try { localStorage.removeItem(JOIN_KEY); } catch (e) { }
     ME = { ...m, com: m.commission_id };
     await load(); phase = 'app'; route(); startLive();
   } catch (e) { phase = 'onboard'; render(); toast(t('error') + ' — ' + errMsg(e)); }
@@ -536,9 +564,13 @@ document.addEventListener('click', async (ev) => {
   if (a === 'close') { closeModal(); return; }
   if (OPEN[a]) { OPEN[a](b); return; }
   if (a === 'lback') { UI.login = { step: 1, email: UI.login.email, err: '' }; render(); return; }
-  if (a === 'logout') { closeModal(); if (live) { sb.removeChannel(live); live = null; } await sb.auth.signOut(); ME = null; S = null; phase = 'login'; UI.login = { step: 1, email: '', err: '' }; location.hash = ''; render(); return; }
+  if (a === 'logout') { clearInterval(pollTimer); closeModal(); if (live) { sb.removeChannel(live); live = null; } await sb.auth.signOut(); ME = null; S = null; phase = 'login'; UI.login = { step: 1, email: '', err: '' }; location.hash = ''; render(); return; }
   if (a === 'retryClaim') { enter(); return; }
   if (a === 'goMe') { location.hash = '#me'; return; }
+  if (a === 'cancelReq') { clearInterval(pollTimer); await sb.rpc('cancel_pending'); try { localStorage.removeItem(JOIN_KEY); } catch (e) { } enter(); return; }
+  if (a === 'acceptReq') { await act(sb.from('members').update({ status: 'active' }).eq('id', id), t('saved')); return; }
+  if (a === 'refuseReq') { await act(sb.from('members').delete().eq('id', id), t('deleted')); return; }
+  if (a === 'copyInvite') { copyText(t('inviteMsg', { club: S.club.name, url: inviteURL() }), t('linkCopied')); return; }
   if (a === 'pickCom') { await act(sb.rpc('choose_commission', { cid: id }), t('saved')); return; }
   if (a === 'ev') { evSheet(id); return; }
   if (a === 'com') { comSheet(id); return; }
@@ -594,7 +626,11 @@ document.addEventListener('submit', async (e) => {
       if (error) { UI.login.err = t('badCode'); UI.login.busy = false; render(); return; }
       return;
     }
-    if (f.id === 'fClub') { const { error } = await sb.rpc('create_club', { club_name: v('c_name'), my_name: v('c_me') }); if (error) throw error; await enter(); toast(t('saved')); return; }
+    if (f.id === 'fClub') {
+      const { data, error } = await sb.rpc('join_or_create_club', { club_name: v('c_name') || '', my_name: v('c_me'), code: (v('c_code') || '').trim().toUpperCase() || null });
+      if (error) { toast(/Unknown club code/.test(error.message) ? t('badClubCode') : t('error') + ' — ' + errMsg(error)); if (btn) btn.disabled = false; return; }
+      await enter(); toast(t(data.status === 'created' ? 'clubCreated' : data.status === 'joined' ? 'clubJoined' : 'reqSent')); return;
+    }
     if (f.id === 'fCheck') { await doCheckin(f.dataset.ev, v('ck')); if (btn) btn.disabled = false; return; }
     let p = null, msg = t('saved');
     const club_id = S && S.club.id;
@@ -629,6 +665,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.se
 if (!SB_URL || !SB_KEY) { $('#main').innerHTML = '<p style="padding:40px">Missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY.</p>'; }
 else {
   { const ck = location.hash.match(/^#checkin\/([0-9a-f-]{36})\/(\d{4})$/i); if (ck) pendingCheckin = { eid: ck[1], code: ck[2] }; }
+  { const jn = location.hash.match(/^#join\/([A-Za-z0-9]{4,10})$/); if (jn) { try { localStorage.setItem(JOIN_KEY, jn[1].toUpperCase()); } catch (e) { } try { history.replaceState(null, '', '#home'); } catch (e) { } } }
   sb.auth.onAuthStateChange((event, s) => {
     const had = !!session; session = s;
     if (s && !had) setTimeout(enter, 0);
