@@ -630,3 +630,11 @@ begin
 end $$;
 revoke execute on function is_admin() from public, anon;
 grant execute on function is_admin() to authenticated;
+
+-- ============ RELOGIN FIX, RECRUITS, EQUAL BUREAU (Dec 2026) ============
+-- norm_email(): Gmail ignores dots/+tags; claim_membership() links any spelling to the existing membership;
+-- join_or_create_club() refuses a second membership for the same email (EMAIL_IN_CLUB) and accepts 'recruit'.
+-- is_bureau(): president, VP, secretary, treasurer, both deputies, commission officers (and the app admin).
+-- has_role(<any bureau role>) is true for the whole bureau, so every bureau member has the same rights.
+-- is_president(): only the president or the app admin can change the president.
+-- (Full definitions were applied with the migrations fix_relogin_recruit_officers and equal_bureau_rights.)
