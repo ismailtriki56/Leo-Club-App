@@ -51,7 +51,7 @@ const PERM = { president: ['events', 'att', 'members', 'coms', 'dues', 'budget',
 const SIZES = ['S', 'M', 'L', 'XL'];
 
 /* ---------------- state ---------------- */
-const UI = { lang: 'fr', view: 'home', q: '', taskF: 'mine', duesM: null, bTab: 'ann', login: { step: 1, email: '', err: '', busy: false } };
+const UI = { lang: 'fr', view: 'home', q: '', taskF: 'mine', duesT: null, bTab: 'ann', login: { step: 1, email: '', err: '', busy: false } };
 try { const u = JSON.parse(localStorage.getItem('leotrack.ui')); if (u) Object.assign(UI, { lang: u.lang || 'fr', taskF: u.taskF || 'mine', bTab: u.bTab || 'ann' }); } catch (e) { }
 const saveUI = () => { try { localStorage.setItem('leotrack.ui', JSON.stringify({ lang: UI.lang, taskF: UI.taskF, bTab: UI.bTab })); } catch (e) { } };
 let session = null, ME = null, S = null, phase = 'boot', pendingCheckin = null, pendingClub = '', pollTimer = null;
@@ -102,8 +102,29 @@ const doneEv = () => S.events.filter((e) => evCount(e).n).sort((a, b) => a.date.
 function mst(id) { const r = { p: 0, e: 0, a: 0 }; S.events.forEach((e) => { const v = e.att[id]; if (v) r[v]++; }); r.n = r.p + r.e + r.a; r.rate = r.n ? Math.round((r.p / r.n) * 100) : null; return r; }
 function clubRate() { let p = 0, n = 0; doneEv().forEach((e) => { const c = evCount(e); p += c.p; n += c.n; }); return n ? Math.round((p / n) * 100) : 0; }
 const FEE = () => Number(S.club.fee) || 0;
-const paidIn = (ym) => S.members.filter((m) => S.dues[m.id] && S.dues[m.id][ym]).length;
-const duesTotal = () => MONTHS.reduce((a, x) => a + paidIn(x), 0) * FEE();
+/* ---- cotisation per trimester: Sep–Nov, Dec–Feb, Mar–May, Jun–Aug; +late fee for each month late ---- */
+const mi = (ym) => { const [y, m] = ym.split('-').map(Number); return y * 12 + m - 1; };
+const ymOf = (i) => Math.floor(i / 12) + '-' + String((i % 12) + 1).padStart(2, '0');
+const TRIS = (() => { const d = new Date(); const y = d.getMonth() >= 8 ? d.getFullYear() : d.getFullYear() - 1; const s0 = mi(y + '-09'); return [0, 3, 6, 9].map((k) => ymOf(s0 + k)); })();
+const triEnd = (k) => ymOf(mi(k) + 2);
+const nowI = () => mi(today().slice(0, 7));
+const curT = () => [...TRIS].reverse().find((k) => mi(k) <= nowI()) || TRIS[0];
+const triLbl = (k) => mS(k) + ' – ' + mS(triEnd(k));
+const LATE = () => Number(S.club.late_fee) || 0;
+const baseOf = (m) => (m.dues_amount != null ? m.dues_amount : FEE());
+function dueInfo(m, k) {
+  const p = S.dues[m.id] && S.dues[m.id][k]; if (p) return { st: 'paid', amt: p.amount, at: p.at };
+  const j = m.joined ? mi(m.joined.slice(0, 7)) : null;
+  if (j != null && j > mi(triEnd(k))) return { st: 'na' };
+  const base = baseOf(m); if (!base) return { st: 'free', amt: 0 };
+  const start = j != null && j > mi(k) ? j : mi(k);
+  if (nowI() < start) return { st: 'future', amt: base, late: 0, base };
+  const late = nowI() - start; return { st: 'due', amt: base + late * LATE(), late, base };
+}
+const paidIn = (k) => S.members.filter((m) => S.dues[m.id] && S.dues[m.id][k]).length;
+const expIn = (k) => S.members.filter((m) => !['na', 'free'].includes(dueInfo(m, k).st)).length;
+const duesTotal = () => S.duesList.reduce((a, d) => a + d.amount, 0);
+const owedNow = () => TRIS.filter((k) => mi(k) <= nowI()).reduce((a, k) => a + S.members.reduce((b, m) => { const d = dueInfo(m, k); return b + (d.st === 'due' ? d.amt : 0); }, 0), 0);
 const vSold = () => S.vest.sales.reduce((a, x) => a + x.qty, 0);
 const vPaid = () => S.vest.sales.filter((x) => x.paid).reduce((a, x) => a + x.qty, 0) * S.vest.price;
 const vOwed = () => S.vest.sales.filter((x) => !x.paid).reduce((a, x) => a + x.qty, 0) * S.vest.price;
@@ -129,7 +150,7 @@ async function load() {
     q(sb.from('members').select('id,name,email,role,commission_id,user_id,status,is_admin').order('name')),
     q(sb.from('events').select('*').order('date')),
     q(sb.from('attendance').select('event_id,member_id,status')),
-    q(sb.from('dues').select('member_id,month')),
+    q(sb.from('dues').select('member_id,month,amount,paid_at')),
     q(sb.from('transactions').select('*').order('date', { ascending: false })),
     q(sb.from('vest_sales').select('*').order('date', { ascending: false })),
     q(sb.from('tasks').select('*')),
@@ -141,16 +162,17 @@ async function load() {
   const evs = events.map((e) => ({ id: e.id, date: e.date, time: e.time, type: e.type, com: e.commission_id, title: e.title, place: e.place, att: {} }));
   const byId = Object.fromEntries(evs.map((e) => [e.id, e]));
   att.forEach((a) => { if (byId[a.event_id]) byId[a.event_id].att[a.member_id] = a.status; });
-  const D = {}; dues.forEach((d) => { (D[d.member_id] = D[d.member_id] || {})[d.month] = true; });
+  const D = {}, DL = dues.map((d) => ({ who: d.member_id, k: d.month, amount: d.amount != null ? Number(d.amount) : Number(club.fee) || 0, at: (d.paid_at || '').slice(0, 10) })); DL.forEach((d) => { (D[d.who] = D[d.who] || {})[d.k] = d; });
   S = {
     club,
     coms: coms.map((c) => ({ id: c.id, key: c.key, icon: c.icon, color: c.color, head: c.head_id, name: { fr: c.name_fr, en: c.name_en, ar: c.name_ar } })),
-    members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, linked: !!m.user_id, is_admin: !!m.is_admin })),
+    members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, linked: !!m.user_id, is_admin: !!m.is_admin, joined: m.joined_on || null, dues_amount: m.dues_amount == null ? null : Number(m.dues_amount) })),
     pending: members.filter((m) => m.status === 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id })),
     events: evs,
     sum: Object.fromEntries(sum.map((s) => [s.event_id, { p: s.p, e: s.e, a: s.a, n: s.p + s.e + s.a }])),
     rates: Object.fromEntries(rates.map((r) => [r.commission_id, r])),
     dues: D,
+    duesList: DL,
     tx: tx.map((x) => ({ id: x.id, date: x.date, amount: Number(x.amount), cat: x.category, label: x.label, raw: x })),
     ann: ann.map((a) => ({ id: a.id, date: a.date, pin: a.pinned, title: a.title, body: a.body, raw: a })),
     abs: abs.map((a) => ({ id: a.id, ev: a.event_id, who: a.member_id, reason: a.reason, status: a.status, reply: a.reply, at: a.created_at })),
@@ -289,7 +311,7 @@ function vHome() {
   const e = upEv()[0], cm = curM(), st = mst(ME.id), n = S.members.length || 1, mc = com(ME.com);
   const myT = S.tasks.filter((k) => k.who === ME.id && !k.done).slice(0, 3);
   const pin = [...S.ann].sort((a, b) => b.pin - a.pin || b.date.localeCompare(a.date))[0];
-  const myPaid = S.dues[ME.id] && S.dues[ME.id][cm];
+  const ct = curT(), myD = dueInfo(ME, ct), myPaid = ['paid', 'free', 'na'].includes(myD.st);
   const mine = e ? e.att[ME.id] : null;
   const hero = e ? `<section class="hero"><div><span style="display:inline-flex;gap:8px;flex-wrap:wrap"><span class="pill g">${esc(t('next'))}</span>${comPill(e.com)}</span><h1>${esc(e.title)}</h1><div class="meta"><span>${I.cal}${esc(fd(e.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span>${I.clock}${esc(e.time)}</span>${e.place ? `<span>${I.pin}${esc(e.place)}</span>` : ''}</div>
  ${e.date === today() ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px">${mine === 'p' ? `<span class="pill ok" style="font-size:14px;padding:10px 16px">${I.ok}${esc(t('isIn'))}</span>` : `<button class="btn" type="button" data-act="scan" data-id="${e.id}">${I.scan}${esc(t('here'))}</button>`}${can('att') ? `<button class="btn gh" type="button" data-act="qr" data-id="${e.id}">${esc(t('qr'))}</button>` : ''}</div>` : ''}</div>
@@ -298,8 +320,8 @@ function vHome() {
   const tiles = [];
   if (sees('stats')) tiles.push(tile(ring(clubRate(), 52, 7, '#ffc21a', ''), clubRate() + '%', t('att')));
   else tiles.push(tile(ring(st.rate, 52, 7, '#ffc21a', ''), (st.rate ?? '–') + (st.rate != null ? '%' : ''), t('myAtt')));
-  if (sees('dues')) tiles.push(tile(ring((paidIn(cm) / n) * 100, 52, 7, '#ff6f9c', ''), `${paidIn(cm)}/${S.members.length}`, t('dues') + ' · ' + mS(cm)));
-  else tiles.push(tile(`<div class="ico" style="${myPaid ? '' : 'background:rgba(255,138,138,.16);color:var(--bad)'}">${myPaid ? I.ok : I.bell}</div>`, esc(t(myPaid ? 'paid' : 'unpaid')), t('dues') + ' · ' + mS(cm)));
+  if (sees('dues')) tiles.push(tile(ring((paidIn(ct) / (expIn(ct) || 1)) * 100, 52, 7, '#ff6f9c', ''), `${paidIn(ct)}/${expIn(ct)}`, t('dues') + ' · ' + triLbl(ct)));
+  else tiles.push(tile(`<div class="ico" style="${myPaid ? '' : 'background:rgba(255,138,138,.16);color:var(--bad)'}">${myPaid ? I.ok : I.bell}</div>`, esc(myPaid ? t('paid') : t('toPay') + ' ' + money(myD.amt)), t('dues') + ' · ' + triLbl(ct)));
   if (sees('vests')) tiles.push(tile(icoBox('vests'), vSold(), t('vSold')));
   else tiles.push(tile(mc ? comIco(mc, 44) : icoBox('users'), mc ? comMembers(mc.id).length : S.members.length, mc ? tr(mc.name) : t('members')));
   if (sees('budget')) tiles.push(tile(icoBox('budget'), esc(money(fin().bal)), t('balance')));
@@ -392,37 +414,44 @@ function profile(id, page) {
   const canEdit = !page && can('members') && (m.id !== ME.id || ME.is_admin);
   return `<div style="display:flex;gap:14px;align-items:center;margin-bottom:16px;flex-wrap:wrap"><div class="av g" style="width:64px;height:64px;font-size:20px">${esc(ini(m.name))}</div><div style="flex:1"><h2 style="margin:0;font-size:${page ? 'clamp(28px,4vw,40px)' : '24px'}">${esc(m.name)}</h2><span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><span class="pill g">${esc(roleLbl(m))}</span>${comPill(m.com)}</span><small style="display:block;color:var(--mut);margin-top:6px">${esc(m.email)}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div></div>
  <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">${ring(s.rate, 110, 12, '#ffc21a', `<div class="num" style="font-size:26px">${s.rate ?? '–'}${s.rate != null ? '%' : ''}</div>`)}<div class="g3" style="flex:1;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))">${['p', 'e', 'a'].map((k) => `<div class="card" style="padding:12px;text-align:center"><div class="num" style="font-size:26px;color:${k === 'p' ? 'var(--g)' : k === 'e' ? 'var(--pk)' : '#fff'}">${s[k]}</div><small style="color:var(--mut)">${esc(t(k))}</small></div>`).join('')}</div></div>
- <h3 style="font-size:15px;margin:18px 0 8px;color:var(--mut)">${esc(t('dues'))}</h3><div style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;direction:ltr">${MONTHS.map((x) => { const p = S.dues[id] && S.dues[id][x]; return `<div title="${esc(mN(x))}" style="height:28px;border-radius:7px;background:${p ? 'var(--g)' : 'rgba(255,255,255,.1)'};opacity:${x > now ? 0.4 : 1}"></div>`; }).join('')}</div>
- <div style="display:flex;justify-content:space-between;color:var(--mut);font-size:12px;margin-top:4px;direction:ltr"><span>${esc(mS(MONTHS[0]))}</span><span>${esc(mS(MONTHS[11]))}</span></div>
+ <h3 style="font-size:15px;margin:18px 0 8px;color:var(--mut)">${esc(t('dues'))}</h3><div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">${TRIS.map((k) => { const d = dueInfo(m, k); const bg = d.st === 'paid' ? 'var(--g)' : d.st === 'due' ? 'rgba(255,111,156,.35)' : 'rgba(255,255,255,.1)'; return `<div style="border-radius:10px;padding:8px 6px;text-align:center;background:${bg};color:${d.st === 'paid' ? '#2a0a12' : 'inherit'};opacity:${d.st === 'future' || d.st === 'na' ? 0.5 : 1}"><small style="display:block;font-weight:700;text-transform:capitalize">${esc(triLbl(k))}</small><b class="num" style="font-size:13px">${d.st === 'na' ? '–' : d.st === 'free' ? esc(t('exempt')) : esc(money(d.amt))}</b></div>`; }).join('')}</div>
  <p style="margin:16px 0 0;display:flex;gap:8px;align-items:center">${I.vests.replace('<svg', '<svg width="20" height="20" style="color:var(--g)"')}<b class="num">${bought}</b><small style="color:var(--mut)">${esc(t('bought'))}</small></p>
  ${canEdit ? `<form class="f" id="fRole" data-id="${m.id}" style="margin-top:18px;border-top:1px solid var(--line);padding-top:16px">${inp('f_n', 'name', 'text', m.name)}<div class="two">${sel('f_r', 'role', roleOpts(m.role))}${sel('f_c', 'com', comSelect(m))}</div><div class="acts"><button class="btn gh" type="button" data-act="delMem" data-id="${m.id}">${esc(t('removeMem'))}</button><button class="btn" type="submit">${esc(t('save'))}</button></div></form>` : ''}`;
 }
 function vMe() {
   return ph('me', `<button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button>`) + `<section class="card">${profile(ME.id, true)}</section>
  <section class="card" style="margin-top:14px"><h2>${esc(t('myTasks'))}</h2><div class="list">${S.tasks.filter((k) => k.who === ME.id).sort((a, b) => a.done - b.done || a.due.localeCompare(b.due)).map(taskRow).join('') || empty('noTasks')}</div></section>
- ${can('club') ? `<section class="card" style="margin-top:14px"><h2>${I.gear.replace('<svg', '<svg width="20" height="20"')} ${esc(t('settings'))}</h2><form class="f" id="fSettings">${isPres() ? inp('s_name', 'clubName', 'text', S.club.name) : ''}<div class="two">${inp('s_fee', 'feeL', 'number', S.club.fee, true, 'min="0" step="0.5"')}${inp('s_vp', 'vestPrice', 'number', S.club.vest_price, true, 'min="0" step="0.5"')}</div><div class="acts"><button class="btn" type="submit">${esc(t('save'))}</button></div></form></section>` : ''}
+ ${can('club') ? `<section class="card" style="margin-top:14px"><h2>${I.gear.replace('<svg', '<svg width="20" height="20"')} ${esc(t('settings'))}</h2><form class="f" id="fSettings">${isPres() ? inp('s_name', 'clubName', 'text', S.club.name) : ''}<div class="two">${inp('s_fee', 'feeL', 'number', S.club.fee, true, 'min="0" step="0.5"')}${inp('s_late', 'lateL', 'number', S.club.late_fee ?? 5, true, 'min="0" step="0.5"')}</div><div class="two">${inp('s_vp', 'vestPrice', 'number', S.club.vest_price, true, 'min="0" step="0.5"')}</div><div class="acts"><button class="btn" type="submit">${esc(t('save'))}</button></div></form></section>` : ''}
  <p class="note">LeoTrack · ${esc(S.club.name)}</p>`;
 }
 
 function vDues() {
-  const cm = UI.duesM || curM(), now = curM(), n = S.members.length || 1, p = paidIn(cm);
-  const owed = MONTHS.filter((x) => x <= now).reduce((a, x) => a + (S.members.length - paidIn(x)), 0) * FEE();
-  const unpaid = S.members.filter((m) => !(S.dues[m.id] && S.dues[m.id][cm]));
+  const k = TRIS.includes(UI.duesT) ? UI.duesT : curT(), rows = S.members.map((m) => [m, dueInfo(m, k)]);
+  const exp = expIn(k), p = paidIn(k), got = rows.filter(([, d]) => d.st === 'paid').reduce((a, [, d]) => a + d.amt, 0), late = rows.filter(([, d]) => d.st === 'due');
+  const right = (d) => d.st === 'paid' ? `<span class="pill ok">${I.ok}${esc(money(d.amt))}</span>` : d.st === 'due' ? `<span style="text-align:end"><span class="pill bad">${esc(money(d.amt))}</span>${d.late ? `<small style="display:block;color:var(--pk);margin-top:3px">${esc(t('lateM', { n: d.late }))}</small>` : ''}</span>` : d.st === 'future' ? `<span class="pill">${esc(money(d.amt))}</span>` : `<span class="pill">${esc(t(d.st === 'na' ? 'notMemYet' : 'exempt'))}</span>`;
+  const sub = (m, d) => [m.joined && mi(m.joined.slice(0, 7)) > mi(TRIS[0]) ? t('since', { m: mN(m.joined.slice(0, 7)) }) : '', m.dues_amount != null ? t('customB', { f: money(m.dues_amount) }) : '', d.st === 'paid' && d.at ? t('paidOn', { d: fd(d.at, { day: 'numeric', month: 'short' }) }) : ''].filter(Boolean).join(' · ');
   return ph('dues', roTag('dues')) + `
- <div class="seg2 hscroll" style="flex-wrap:nowrap">${MONTHS.map((x) => `<button type="button" data-act="dm" data-m="${x}" aria-pressed="${x === cm}" style="flex:none;text-transform:capitalize">${esc(mS(x))}</button>`).join('')}</div>
+ <div class="seg2" style="flex-wrap:wrap">${TRIS.map((x) => `<button type="button" data-act="dt" data-k="${x}" aria-pressed="${x === k}" style="text-transform:capitalize">${esc(triLbl(x))}</button>`).join('')}</div>
  <div class="g3">
-  <section class="card" style="display:flex;align-items:center;gap:20px">${ring((p / n) * 100, 130, 13, '#ffc21a', `<div class="num" style="font-size:32px">${p}<span style="color:var(--mut);font-size:19px">/${S.members.length}</span></div>`)}<div><small style="color:var(--mut);font-weight:700;text-transform:capitalize">${esc(mN(cm))}</small><div class="num" style="font-size:28px;margin-top:4px">${esc(money(p * FEE()))}</div><small style="color:var(--mut)">${esc(money(FEE()))} / ${esc(t('perMember'))}</small></div></section>
+  <section class="card" style="display:flex;align-items:center;gap:20px">${ring((p / (exp || 1)) * 100, 130, 13, '#ffc21a', `<div class="num" style="font-size:32px">${p}<span style="color:var(--mut);font-size:19px">/${exp}</span></div>`)}<div><small style="color:var(--mut);font-weight:700;text-transform:capitalize">${esc(triLbl(k))}</small><div class="num" style="font-size:28px;margin-top:4px">${esc(money(got))}</div><small style="color:var(--mut)">${esc(t('triRule', { b: money(FEE()), l: money(LATE()) }))}</small></div></section>
   ${tile(icoBox('dues'), esc(money(duesTotal())), t('collected'))}
-  ${tile(`<div class="ico" style="background:rgba(255,111,156,.16);color:var(--pk)">${I.bell}</div>`, esc(money(owed)), t('owed'))}
+  ${tile(`<div class="ico" style="background:rgba(255,111,156,.16);color:var(--pk)">${I.bell}</div>`, esc(money(owedNow())), t('owed'))}
  </div>
  <div class="g2" style="margin-top:14px">
-  <section class="card"><h2>${esc(t('perMonth'))}</h2><div class="cols">${MONTHS.map((x) => { const v = paidIn(x); return `<div><em>${x <= now ? v : ''}</em><i class="${x > now ? 'z' : ''}" style="height:${x > now ? 3 : (v / n) * 100}%"></i><span>${esc(mS(x)).slice(0, 3)}</span></div>`; }).join('')}</div></section>
-  <section class="card"><h2><span>${esc(t('unpaid'))} <span class="pill bad">${unpaid.length}</span></span>${unpaid.length ? `<button class="btn" type="button" data-act="remind" style="min-height:40px">${I.copy}${esc(t('remind'))}</button>` : ''}</h2>
-  <div style="display:flex;flex-wrap:wrap;gap:8px">${unpaid.map((m) => `<span class="pill" style="padding:4px 12px 4px 4px;font-size:13.5px"><span class="av" style="width:28px;height:28px;font-size:11px">${esc(ini(m.name))}</span>${esc(first(m.name))}</span>`).join('') || `<span class="pill ok">${I.ok}100%</span>`}</div></section>
+  <section class="card"><h2>${esc(t('perTri'))}</h2><div class="cols">${TRIS.map((x) => { const v = paidIn(x), e = expIn(x) || 1, fut = mi(x) > nowI(); return `<div><em>${fut ? '' : v}</em><i class="${fut ? 'z' : ''}" style="height:${fut ? 3 : (v / e) * 100}%"></i><span style="text-transform:capitalize">${esc(mS(x))}</span></div>`; }).join('')}</div></section>
+  <section class="card"><h2><span>${esc(t('unpaid'))} <span class="pill bad">${late.length}</span></span>${late.length ? `<button class="btn" type="button" data-act="remind" style="min-height:40px">${I.copy}${esc(t('remind'))}</button>` : ''}</h2>
+  <div style="display:flex;flex-wrap:wrap;gap:8px">${late.map(([m, d]) => `<span class="pill" style="padding:4px 12px 4px 4px;font-size:13.5px"><span class="av" style="width:28px;height:28px;font-size:11px">${esc(ini(m.name))}</span>${esc(first(m.name))} · ${esc(money(d.amt))}</span>`).join('') || `<span class="pill ok">${I.ok}100%</span>`}</div></section>
  </div>
- <section class="card" style="margin-top:14px;padding:12px"><div class="scroll"><table class="dg"><thead><tr><th></th>${MONTHS.map((x) => `<th>${esc(mS(x))}</th>`).join('')}</tr></thead><tbody>
- ${S.members.map((m) => `<tr><td>${esc(first(m.name))}</td>${MONTHS.map((x) => { const ok = S.dues[m.id] && S.dues[m.id][x]; return `<td><button type="button" class="cell ${ok ? 'p' : ''} ${x > now ? 'fut' : ''} ${x === now ? 'now' : ''}" data-act="due" data-m="${m.id}" data-mo="${x}" aria-pressed="${!!ok}" aria-label="${esc(m.name)} ${esc(mN(x))}" ${can('dues') ? '' : 'disabled'}>${ok ? I.ok : ''}</button></td>`; }).join('')}</tr>`).join('')}
- </tbody></table></div></section>`;
+ <section class="card" style="margin-top:14px"><h2>${esc(t('members'))}</h2><div class="list">${rows.map(([m, d]) => `<button type="button" class="row" data-act="payS" data-m="${m.id}" data-k="${k}" style="width:100%;text-align:start;background:none;color:inherit;font:inherit;cursor:pointer" ${can('dues') || m.id === ME.id ? '' : 'disabled'}>${av(m)}<div class="grow"><b>${esc(m.name)}</b>${sub(m, d) ? `<small>${esc(sub(m, d))}</small>` : ''}</div>${right(d)}</button>`).join('') || empty('noMembers')}</div></section>`;
+}
+function paySheet(mid, k) {
+  const m = mem(mid); if (!m) return; const d = dueInfo(m, k), mine = can('dues');
+  let body = '';
+  if (d.st === 'paid') body = `<div class="row"><div class="ico">${I.ok}</div><div class="grow"><b class="num">${esc(money(d.amt))}</b><small>${esc(d.at ? t('paidOn', { d: fd(d.at, { day: 'numeric', month: 'long' }) }) : t('paid'))}</small></div></div>${mine ? `<div class="acts"><button class="btn gh" type="button" data-act="unpay" data-m="${mid}" data-k="${k}">${esc(t('unpay'))}</button></div>` : ''}`;
+  else if (d.st === 'due' || d.st === 'future') body = `<div class="list" style="margin-bottom:12px"><div class="row"><div class="grow">${esc(t('baseL'))}</div><b class="num">${esc(money(d.base))}</b></div>${d.late ? `<div class="row"><div class="grow">${esc(t('lateCalc', { n: d.late, l: money(LATE()) }))}</div><b class="num" style="color:var(--pk)">+${esc(money(d.late * LATE()))}</b></div>` : ''}<div class="row"><div class="grow"><b>${esc(t('totalNow'))}</b></div><b class="num" style="font-size:20px">${esc(money(d.amt))}</b></div></div>${mine ? `<form class="f" id="fPay" data-m="${mid}" data-k="${k}">${inp('p_amt', 'amount', 'number', d.amt, true, 'min="0" step="0.5"')}<div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('cancel'))}</button><button class="btn" type="submit">${I.ok}${esc(t('cashIn'))}</button></div></form>` : ''}`;
+  else body = `<p class="note">${esc(t(d.st === 'na' ? 'notMemYet' : 'exempt'))}</p>`;
+  const setF = mine ? `<h3 style="font-size:15px;margin:20px 0 8px;color:var(--mut)">${esc(t('memDues'))}</h3><form class="f" id="fMemDues" data-m="${mid}" data-k="${k}"><div class="two">${inp('md_j', 'joinedL', 'month', m.joined ? m.joined.slice(0, 7) : '', false)}${inp('md_a', 'customL', 'number', m.dues_amount == null ? '' : m.dues_amount, false, `min="0" step="0.5" placeholder="${esc(String(FEE()))}"`)}</div><p class="note" style="margin:0">${esc(t('customHint', { f: money(FEE()) }))}</p><div class="acts"><button class="btn gh" type="submit">${esc(t('save'))}</button></div></form>` : '';
+  modal(`<h2>${esc(m.name)}</h2><p style="margin:-6px 0 14px;color:var(--mut);text-transform:capitalize">${esc(t('dues'))} · ${esc(triLbl(k))}</p>${body}${setF}${d.st === 'due' || d.st === 'future' ? '' : `<div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('close'))}</button></div>`}`);
 }
 
 const VEST = `<svg viewBox="0 0 200 200" width="150" height="150" aria-hidden="true"><defs><linearGradient id="vy" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff176"/><stop offset="1" stop-color="#ffc21a"/></linearGradient><linearGradient id="vs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f7f9"/><stop offset="1" stop-color="#b9c4cc"/></linearGradient><clipPath id="vc"><path d="M62 28h24q4 40 14 64v86H52q-12 0-12-12V88q16-10 20-32zM138 28h-24q-4 40-14 64v86h48q12 0 12-12V88q-16-10-20-32z"/></clipPath></defs><ellipse cx="100" cy="186" rx="64" ry="8" fill="#000" opacity=".3"/><g clip-path="url(#vc)"><rect x="30" y="20" width="140" height="170" fill="url(#vy)"/><rect x="100" y="20" width="70" height="170" fill="#e6a800" opacity=".35"/><rect x="30" y="118" width="140" height="13" fill="url(#vs)"/><rect x="30" y="146" width="140" height="13" fill="url(#vs)"/><rect x="66" y="20" width="11" height="100" fill="url(#vs)"/><rect x="123" y="20" width="11" height="100" fill="url(#vs)"/></g><path d="M100 92v86" stroke="#8a6200" stroke-width="2.5" stroke-dasharray="4 4"/></svg>`;
@@ -497,7 +526,7 @@ function drawCharts() {
     }
     if (k === 'money') {
       const ms = MONTHS.filter((x) => x <= curM());
-      const data = ms.map((x) => { const inc = S.tx.filter((q) => q.amount > 0 && q.date.startsWith(x)).reduce((a, q) => a + q.amount, 0) + paidIn(x) * FEE() + S.vest.sales.filter((v) => v.paid && v.date.startsWith(x)).reduce((a, v) => a + v.qty, 0) * S.vest.price; const out = S.tx.filter((q) => q.amount < 0 && q.date.startsWith(x)).reduce((a, q) => a - q.amount, 0); return [x, inc, out]; });
+      const data = ms.map((x) => { const inc = S.tx.filter((q) => q.amount > 0 && q.date.startsWith(x)).reduce((a, q) => a + q.amount, 0) + S.duesList.filter((d) => d.at.startsWith(x)).reduce((a, d) => a + d.amount, 0) + S.vest.sales.filter((v) => v.paid && v.date.startsWith(x)).reduce((a, v) => a + v.qty, 0) * S.vest.price; const out = S.tx.filter((q) => q.amount < 0 && q.date.startsWith(x)).reduce((a, q) => a - q.amount, 0); return [x, inc, out]; });
       const mx = Math.max(100, ...data.map((d) => Math.max(d[1], d[2]))); const top = Math.ceil(mx / 200) * 200; const step = iw / data.length, bw = Math.min(22, step * 0.32);
       s = [0, top / 2, top].map((v) => { const y = pt + ih - (v / top) * ih; return `<line x1="${pl}" x2="${w - pr}" y1="${y}" y2="${y}" stroke="rgba(255,255,255,.08)"/><text x="${pl - 6}" y="${y + 4}" text-anchor="end">${v >= 1000 ? v / 1000 + 'k' : v}</text>`; }).join('') + data.map(([x, inc, out], i) => { const cx = pl + i * step + step / 2, hi = (inc / top) * ih, ho = (out / top) * ih; return `<g><title>${esc(mN(x))}: +${inc} / −${out} ${esc(t('cur'))}</title><rect x="${cx - bw - 2}" y="${pt + ih - hi}" width="${bw}" height="${Math.max(2, hi)}" rx="5" fill="#ffc21a"/><rect x="${cx + 2}" y="${pt + ih - ho}" width="${bw}" height="${Math.max(2, ho)}" rx="5" fill="#ff6f9c"/><text x="${cx}" y="${h - 8}" text-anchor="middle">${esc(mS(x)).slice(0, 4)}</text></g>`; }).join('');
     }
@@ -650,9 +679,10 @@ document.addEventListener('click', async (ev) => {
   if (a === 'task') { const k = S.tasks.find((x) => x.id === id); const inSheet = $('#ov').classList.contains('open') && k.com; await act(sb.from('tasks').update({ done: !k.done }).eq('id', id), null, inSheet ? () => comSheet(k.com) : null); return; }
   if (a === 'mkhead') { const cid = b.dataset.c; await act(sb.from('commissions').update({ head_id: id }).eq('id', cid), t('saved'), () => comSheet(cid)); return; }
   if (a === 'addToCom') { const cid = b.dataset.c, mid = $('#addToCom').value; if (!mid) return; await act(sb.rpc('move_member', { mid, cid }), t('saved'), () => comSheet(cid)); return; }
-  if (a === 'due') { const m = b.dataset.m, mo = b.dataset.mo, paid = S.dues[m] && S.dues[m][mo]; await act(paid ? sb.from('dues').delete().eq('member_id', m).eq('month', mo) : sb.from('dues').insert({ member_id: m, month: mo, club_id: S.club.id })); return; }
   if (a === 'vpaid') { const x = S.vest.sales.find((s) => s.id === id); await act(sb.from('vest_sales').update({ paid: !x.paid }).eq('id', id)); return; }
-  if (a === 'dm') { UI.duesM = b.dataset.m; render(); return; }
+  if (a === 'dt') { UI.duesT = b.dataset.k; render(); return; }
+  if (a === 'payS') { paySheet(b.dataset.m, b.dataset.k); return; }
+  if (a === 'unpay') { const m = b.dataset.m, k = b.dataset.k; await act(sb.from('dues').delete().eq('member_id', m).eq('month', k), t('deleted'), () => paySheet(m, k)); return; }
   if (a === 'tf') { UI.taskF = b.dataset.f; saveUI(); render(); return; }
   if (a === 'btab') { UI.bTab = b.dataset.k; saveUI(); render(); return; }
   if (a === 'delTask') { const k = S.tasks.find((x) => x.id === id); closeModal(); delRow('tasks', k.raw); return; }
@@ -661,7 +691,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'delSale') { delRow('vest_sales', S.vest.sales.find((x) => x.id === id).raw); return; }
   if (a === 'delEv') { closeModal(); await act(sb.from('events').delete().eq('id', id), t('deleted')); return; }
   if (a === 'delMem') { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = t('sure'); return; } closeModal(); await act(sb.from('members').delete().eq('id', id), t('deleted')); return; }
-  if (a === 'remind') { const cm = UI.duesM || curM(); copyText(t('remText', { m: mN(cm), f: money(FEE()), names: S.members.filter((m) => !(S.dues[m.id] && S.dues[m.id][cm])).map((m) => m.name).join(', ') }), t('remCopied')); return; }
+  if (a === 'remind') { const k = TRIS.includes(UI.duesT) ? UI.duesT : curT(); copyText(t('remText', { m: triLbl(k), f: money(LATE()), names: S.members.map((m) => [m, dueInfo(m, k)]).filter(([, d]) => d.st === 'due').map(([m, d]) => `${m.name} (${money(d.amt)})`).join(', ') }), t('remCopied')); return; }
   if (a === 'report') { const e = S.events.find((x) => x.id === id), p = S.members.filter((m) => e.att[m.id] === 'p'); copyText(`${e.title} — ${fd(e.date, { day: 'numeric', month: 'long', year: 'numeric' })}, ${e.time}${e.place ? ', ' + e.place : ''}\n${p.length} ${t('volunteers')}: ${p.map((m) => m.name).join(', ')}`, t('repCopied')); return; }
 });
 $('#undo').addEventListener('click', () => { const f = undoFn; undoFn = null; $('#toast').classList.remove('open'); if (f) f(); });
@@ -710,6 +740,8 @@ document.addEventListener('submit', async (e) => {
       ONB.step = 1; await enter(); toast(t(data.status === 'created' ? 'clubCreated' : data.status === 'joined' ? 'clubJoined' : 'reqSent')); return;
     }
     if (f.id === 'fAbs') { const why = (v('abs_r') || '').trim(); if (why.length < 5) { toast(t('reasonReq')); if (btn) btn.disabled = false; return; } const eid = f.dataset.ev; const ok = await act(sb.rpc('request_absence', { eid, why }), t('absSent')); if (ok) evSheet(eid); if (btn) btn.disabled = false; return; }
+    if (f.id === 'fPay') { const m = f.dataset.m, k = f.dataset.k; const ok = await act(sb.from('dues').insert({ member_id: m, month: k, club_id: S.club.id, amount: Number(v('p_amt')) || 0 }), t('cashed')); if (ok) closeModal(); if (btn) btn.disabled = false; return; }
+    if (f.id === 'fMemDues') { const m = f.dataset.m, k = f.dataset.k, j = v('md_j'), am = v('md_a'); const ok = await act(sb.rpc('set_member_dues', { mid: m, joined: j ? j + '-01' : null, amount: am === '' || am == null ? null : Number(am) }), t('saved')); if (ok) paySheet(m, k); if (btn) btn.disabled = false; return; }
     if (f.id === 'fCheck') { await doCheckin(f.dataset.ev, v('ck')); if (btn) btn.disabled = false; return; }
     let p = null, msg = t('saved');
     const club_id = S && S.club.id;
@@ -721,7 +753,7 @@ document.addEventListener('submit', async (e) => {
     if (f.id === 'fSell') { const sz = (f.querySelector('input[name=sz]:checked') || {}).value || 'M'; p = sb.from('vest_sales').insert({ club_id, date: v('f_d'), member_id: v('f_w') || null, buyer_name: v('f_w') ? '' : v('f_n') || '', size: sz, qty: Math.max(1, parseInt(v('f_q')) || 1), paid: $('#f_pd').checked }); }
     if (f.id === 'fStock') p = sb.rpc('add_vest_stock', { n: Math.max(1, parseInt(v('f_q')) || 0) });
     if (f.id === 'fRole') { const mm = mem(f.dataset.id), nc = v('f_c') || null; const r1 = await sb.from('members').update({ role: v('f_r'), name: v('f_n').trim() }).eq('id', f.dataset.id); if (r1.error) throw r1.error; p = (nc !== (mm.com || null)) ? sb.rpc('move_member', { mid: f.dataset.id, cid: nc }) : Promise.resolve({}); }
-    if (f.id === 'fSettings') { const upd = { fee: Number(v('s_fee')) || 0, vest_price: Number(v('s_vp')) || 0 }; if (v('s_name')) upd.name = v('s_name').trim(); p = sb.from('clubs').update(upd).eq('id', club_id); }
+    if (f.id === 'fSettings') { const upd = { fee: Number(v('s_fee')) || 0, late_fee: Number(v('s_late')) || 0, vest_price: Number(v('s_vp')) || 0 }; if (v('s_name')) upd.name = v('s_name').trim(); p = sb.from('clubs').update(upd).eq('id', club_id); }
     if (p) { const ok = await act(p, msg); if (ok && f.id !== 'fSettings') closeModal(); }
   } catch (err) { toast(t('error') + ' — ' + errMsg(err)); }
   if (btn) btn.disabled = false;

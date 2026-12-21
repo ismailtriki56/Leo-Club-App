@@ -1,6 +1,6 @@
 // Demo backend: an in-memory stand-in for Supabase with fictional club data.
 // Used only by the demo build (VITE_DEMO=1); the real app never loads it.
-const KEY = 'leotrack.demo.v3';
+const KEY = 'leotrack.demo.v4';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
 const pad = (n) => String(n).padStart(2, '0');
 const ds = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -9,7 +9,7 @@ const leoMonths = () => { const d = new Date(); const y = d.getMonth() >= 6 ? d.
 
 function seed() {
   let s = 11; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
-  const club = { id: uid(), name: 'Leo Club Démo', fee: 10, vest_price: 15, vest_stock: 40, join_code: 'DEMO24' };
+  const club = { id: uid(), name: 'Leo Club Démo', fee: 20, late_fee: 5, vest_price: 15, vest_stock: 40, join_code: 'DEMO24' };
   const coms = [['social', 'Œuvres sociales', 'Social work', 'الأعمال الاجتماعية', '#ff6f9c', 'heart'], ['rh', 'Ressources humaines', 'Human resources', 'الموارد البشرية', '#7ad7ff', 'users'], ['fin', 'Finance et sponsoring', 'Finance & sponsoring', 'المالية والرعاية', '#ffc21a', 'coin'], ['media', 'Média', 'Media', 'الإعلام', '#b89cff', 'cam']]
     .map(([key, fr, en, ar, color, icon], i) => ({ id: uid(), club_id: club.id, key, name_fr: fr, name_en: en, name_ar: ar, color, icon, head_id: null, position: i + 1 }));
   const C = Object.fromEntries(coms.map((c) => [c.key, c]));
@@ -28,8 +28,11 @@ function seed() {
   const events = evDefs.map(([d, time, type, ck, title, place]) => ({ id: uid(), club_id: club.id, title, date: addDays(d), time, place, type, commission_id: C[ck].id, secret: uid() }));
   const attendance = [];
   events.filter((e) => e.date < addDays(0)).forEach((e) => members.forEach((m, i) => { const r = rnd(); attendance.push({ event_id: e.id, member_id: m.id, club_id: club.id, status: r < rel[i] ? 'p' : r < rel[i] + 0.12 ? 'e' : 'a' }); }));
-  const months = leoMonths(), cur = addDays(0).slice(0, 7), dues = [];
-  members.forEach((m) => months.filter((x) => x <= cur).forEach((x) => { if (rnd() < (x === cur ? 0.55 : 0.86)) dues.push({ member_id: m.id, month: x, club_id: club.id }); }));
+  // trimester dues: Sep–Nov, Dec–Feb, Mar–May, Jun–Aug; 20 DT + 5 DT per month late
+  const cur = addDays(0).slice(0, 7), mi = (ym) => { const [y, mo] = ym.split('-').map(Number); return y * 12 + mo - 1; }, ym = (i) => Math.floor(i / 12) + '-' + String((i % 12) + 1).padStart(2, '0');
+  const y0 = new Date().getMonth() >= 8 ? new Date().getFullYear() : new Date().getFullYear() - 1, tris = [0, 3, 6, 9].map((k) => ym(mi(y0 + '-09') + k)).filter((k) => mi(k) <= mi(cur)), dues = [];
+  members[5].joined_on = y0 + '-10-01'; members[3].dues_amount = 10;
+  members.forEach((m, n) => tris.forEach((k) => { const start = m.joined_on && mi(m.joined_on.slice(0, 7)) > mi(k) ? mi(m.joined_on.slice(0, 7)) : mi(k); const late = Math.min(Math.floor(rnd() * 3), mi(cur) - start); if (rnd() < (k === tris[tris.length - 1] ? 0.45 : 0.8)) { const pay = ym(start + late); dues.push({ member_id: m.id, month: k, club_id: club.id, amount: (m.dues_amount ?? 20) + 5 * late, paid_at: pay + '-0' + (1 + Math.floor(rnd() * 8)) + 'T10:00:00Z' }); } }));
   const tx = [[-80, 500, 'donation', 'Don du Lions Club parrain'], [-70, -360, 'vests', 'Achat de 40 gilets jaunes'], [-61, -45, 'supplies', 'Sacs et gants pour le nettoyage'], [-47, -120, 'supplies', 'Ingrédients de la vente'], [-46, 380, 'fund', 'Recette de la vente de gâteaux'], [-32, -60, 'event', 'Collations pour les donneurs'], [-20, 250, 'donation', 'Sponsor local'], [-7, -80, 'transport', 'Location de minibus'], [-3, -35, 'supplies', 'Impression des affiches']]
     .map(([d, amount, category, label]) => ({ id: uid(), club_id: club.id, date: addDays(d), amount, category, label }));
   const sales = [];
@@ -105,6 +108,7 @@ class Query {
       for (const v of list) {
         const row = { ...v };
         if (t !== 'attendance' && t !== 'dues' && !row.id) row.id = uid();
+        if (t === 'dues' && !row.paid_at) row.paid_at = new Date().toISOString();
         if (['transactions', 'vest_sales', 'tasks', 'announcements'].includes(t) && !row.date && t !== 'tasks') row.date = today();
         if (t === 'members') { row.status = row.status || 'active'; const e = checkMember(row, row.id); if (e) return err(e); }
         if (t === 'events') row.secret = uid();
@@ -143,6 +147,7 @@ const RPC = {
   choose_commission: ({ cid }) => { const m = meRow(); if (m.commission_id) return err('Already in a commission'); m.commission_id = cid; save(); return ok(null); },
   request_absence: ({ eid, why }) => { if (!why || why.trim().length < 5) return err('REASON_REQUIRED'); const ev = DB.events.find((e) => e.id === eid); const i = DB.absences.findIndex((a) => a.event_id === eid && a.member_id === me); const row = { id: i >= 0 ? DB.absences[i].id : uid(), club_id: ev.club_id, event_id: eid, member_id: me, reason: why.trim(), status: 'pending', reply: '', created_at: new Date().toISOString() }; if (i >= 0) { if (DB.absences[i].status !== 'pending') return ok(null); DB.absences[i] = row; } else DB.absences.push(row); save(); return ok(null); },
   review_absence: ({ aid, accept, answer }) => { if (!isHR()) return err('Not allowed'); const a = DB.absences.find((x) => x.id === aid); if (!a) return err('Unknown request'); a.status = accept ? 'accepted' : 'rejected'; a.reply = answer || ''; const i = DB.attendance.findIndex((x) => x.event_id === a.event_id && x.member_id === a.member_id); const row = { event_id: a.event_id, member_id: a.member_id, club_id: a.club_id, status: accept ? 'e' : 'a' }; if (i >= 0) DB.attendance[i] = row; else DB.attendance.push(row); save(); return ok(null); },
+  set_member_dues: ({ mid, joined, amount }) => { if (!has('president', 'treasurer', 'treasurer_deputy')) return err('NOT_ALLOWED'); const x = DB.members.find((r) => r.id === mid); if (!x) return err('NOT_FOUND'); x.joined_on = joined; x.dues_amount = amount; save(); return ok(null); },
   my_pending_club: () => ok(null), cancel_pending: () => ok(null),
   club_lookup: () => err('Demo'), join_or_create_club: () => err('Demo')
 };

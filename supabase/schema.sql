@@ -645,3 +645,22 @@ grant execute on function is_admin() to authenticated;
 -- accepts (attendance = excused) or declines (attendance = absent) with an optional reply.
 -- Applied with the migration private_tasks_and_absence_excuses: my_commission(), is_hr_reviewer(),
 -- table absences + RLS, request_absence(eid, why), review_absence(aid, accept, answer), realtime on absences.
+
+-- ============ TRIMESTER DUES WITH LATE FEES (Dec 2026) ============
+-- Trimesters: Sep-Nov, Dec-Feb, Mar-May, Jun-Aug; dues.month = first month of the trimester, dues.amount = what was paid.
+-- Due = member base (members.dues_amount, else clubs.fee; 0 = exempt) + clubs.late_fee x months late,
+-- counted from the later of the trimester start and the member's join month (members.joined_on).
+alter table clubs add column if not exists late_fee numeric not null default 5 check (late_fee >= 0);
+alter table members add column if not exists joined_on date;
+alter table members add column if not exists dues_amount numeric check (dues_amount >= 0);
+alter table dues add column if not exists amount numeric check (amount >= 0);
+create or replace function set_member_dues(mid uuid, joined date, amount numeric)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not has_role('president','treasurer','treasurer_deputy') then raise exception 'NOT_ALLOWED'; end if;
+  if amount is not null and amount < 0 then raise exception 'BAD_AMOUNT'; end if;
+  update members set joined_on = joined, dues_amount = amount where id = mid and club_id = my_club();
+  if not found then raise exception 'NOT_FOUND'; end if;
+end $$;
+revoke all on function set_member_dues(uuid, date, numeric) from public, anon;
+grant execute on function set_member_dues(uuid, date, numeric) to authenticated;
