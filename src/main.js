@@ -119,12 +119,13 @@ function dueInfo(m, k) {
   const base = baseOf(m); if (!base) return { st: 'free', amt: 0 };
   const start = j != null && j > mi(k) ? j : mi(k);
   if (nowI() < start) return { st: 'future', amt: base, late: 0, base };
-  const late = nowI() - start; return { st: 'due', amt: base + late * LATE(), late, base };
+  // late fee grows each month of the trimester and stops at its last month (20 → 25 → 30)
+  const late = Math.min(nowI(), mi(triEnd(k))) - start; return { st: 'due', amt: base + late * LATE(), late, base };
 }
 const paidIn = (k) => S.members.filter((m) => S.dues[m.id] && S.dues[m.id][k]).length;
 const expIn = (k) => S.members.filter((m) => !['na', 'free'].includes(dueInfo(m, k).st)).length;
 const duesTotal = () => S.duesList.reduce((a, d) => a + d.amount, 0);
-const owedNow = () => TRIS.filter((k) => mi(k) <= nowI()).reduce((a, k) => a + S.members.reduce((b, m) => { const d = dueInfo(m, k); return b + (d.st === 'due' ? d.amt : 0); }, 0), 0);
+const owedIn = (k) => S.members.reduce((b, m) => { const d = dueInfo(m, k); return b + (d.st === 'due' ? d.amt : 0); }, 0);
 const vSold = () => S.vest.sales.reduce((a, x) => a + x.qty, 0);
 const vPaid = () => S.vest.sales.filter((x) => x.paid).reduce((a, x) => a + x.qty, 0) * S.vest.price;
 const vOwed = () => S.vest.sales.filter((x) => !x.paid).reduce((a, x) => a + x.qty, 0) * S.vest.price;
@@ -435,7 +436,7 @@ function vDues() {
  <div class="g3">
   <section class="card" style="display:flex;align-items:center;gap:20px">${ring((p / (exp || 1)) * 100, 130, 13, '#ffc21a', `<div class="num" style="font-size:32px">${p}<span style="color:var(--mut);font-size:19px">/${exp}</span></div>`)}<div><small style="color:var(--mut);font-weight:700;text-transform:capitalize">${esc(triLbl(k))}</small><div class="num" style="font-size:28px;margin-top:4px">${esc(money(got))}</div><small style="color:var(--mut)">${esc(t('triRule', { b: money(FEE()), l: money(LATE()) }))}</small></div></section>
   ${tile(icoBox('dues'), esc(money(duesTotal())), t('collected'))}
-  ${tile(`<div class="ico" style="background:rgba(255,111,156,.16);color:var(--pk)">${I.bell}</div>`, esc(money(owedNow())), t('owed'))}
+  ${tile(`<div class="ico" style="background:rgba(255,111,156,.16);color:var(--pk)">${I.bell}</div>`, esc(money(owedIn(k))), t('owed') + ' · ' + triLbl(k))}
  </div>
  <div class="g2" style="margin-top:14px">
   <section class="card"><h2>${esc(t('perTri'))}</h2><div class="cols">${TRIS.map((x) => { const v = paidIn(x), e = expIn(x) || 1, fut = mi(x) > nowI(); return `<div><em>${fut ? '' : v}</em><i class="${fut ? 'z' : ''}" style="height:${fut ? 3 : (v / e) * 100}%"></i><span style="text-transform:capitalize">${esc(mS(x))}</span></div>`; }).join('')}</div></section>
