@@ -664,3 +664,13 @@ begin
 end $$;
 revoke all on function set_member_dues(uuid, date, numeric) from public, anon;
 grant execute on function set_member_dues(uuid, date, numeric) to authenticated;
+
+-- ============ OPTIONAL EVENTS, TRANSLATIONS, VEST MODELS, PHONE NOTIFICATIONS (Dec 2026) ============
+-- Applied with migrations optional_events_translations_vest_kinds and web_push_notifications.
+-- events.mandatory (default true): optional events take a "won't come" note with no reason and no HR review
+--   (request_absence stores it as accepted, attendance untouched; abs_cancel lets the member undo it).
+-- events.tr / announcements.tr: translations saved by the app when posting ({"src":"fr","en":{..},"ar":{..}} or {"src":"tn"}).
+-- clubs.vest_price (standard, 25) + clubs.vest_price_perso (30); vest_sales.kind / unit_price / perso_text.
+-- push_subs (one row per phone), save_push_sub / remove_push_sub RPCs, push_config() for the service role only
+--   (VAPID keys + shared secret live in supabase_vault: vapid_private, vapid_public, notify_secret).
+-- Triggers events_notify / announcements_notify call the edge function supabase/functions/notify via pg_net.

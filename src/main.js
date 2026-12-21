@@ -1,3 +1,4 @@
+import { makeTr } from './translate.js';
 import { createClient } from '@supabase/supabase-js';
 import qrcode from 'qrcode-generator';
 import jsQR from 'jsqr';
@@ -51,7 +52,7 @@ const PERM = { president: ['events', 'att', 'members', 'coms', 'dues', 'budget',
 const SIZES = ['S', 'M', 'L', 'XL'];
 
 /* ---------------- state ---------------- */
-const UI = { lang: 'fr', view: 'home', q: '', taskF: 'mine', duesT: null, bTab: 'ann', login: { step: 1, email: '', err: '', busy: false } };
+const UI = { orig: {}, push: null, lang: 'fr', view: 'home', q: '', taskF: 'mine', duesT: null, bTab: 'ann', login: { step: 1, email: '', err: '', busy: false } };
 try { const u = JSON.parse(localStorage.getItem('leotrack.ui')); if (u) Object.assign(UI, { lang: u.lang || 'fr', taskF: u.taskF || 'mine', bTab: u.bTab || 'ann' }); } catch (e) { }
 const saveUI = () => { try { localStorage.setItem('leotrack.ui', JSON.stringify({ lang: UI.lang, taskF: UI.taskF, bTab: UI.bTab })); } catch (e) { } };
 let session = null, ME = null, S = null, phase = 'boot', pendingCheckin = null, pendingClub = '', pollTimer = null;
@@ -80,6 +81,10 @@ const isHead = () => !!(S && S.coms.some((c) => c.head === ME.id));
 // the bureau (president, VP, secretary, treasurer, both deputies, commission officers) all share the same rights
 const BUREAU_ROLES = ['president', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'];
 const inBureau = (m) => !!m && (m.is_admin || BUREAU_ROLES.includes(m.role) || !!(S && S.coms.some((c) => c.head === m.id)));
+// translated text for the reader's language (stored when posted); Tunisian / unknown texts stay as written
+const trOf = (o) => (o && o.tr && o.tr.src && o.tr.src !== 'tn' && o.tr.src !== UI.lang && o.tr[UI.lang] ? o.tr[UI.lang] : null);
+const T_ = (o, f) => { const x = !UI.orig[o.id] && trOf(o); return (x && x[f]) || o[f]; };
+const trNote = (o) => (trOf(o) ? `<button type="button" data-act="orig" data-id="${o.id}" style="background:none;border:0;padding:0;margin-top:8px;color:var(--mut);font:inherit;font-size:12.5px;text-decoration:underline;cursor:pointer">${esc(t(UI.orig[o.id] ? 'showTr' : 'translated'))}</button>` : '');
 const isPres = () => ME.is_admin || ME.role === 'president';
 // absence excuses are reviewed by Human Resources (HR officer, HR deputy) with the president / app admin as backup
 const isHR = () => isPres() || ME.role === 'hr_deputy' || !!(S && S.coms.some((c) => c.key === 'rh' && c.head === ME.id));
@@ -99,8 +104,8 @@ const curM = () => { const m = today().slice(0, 7); return m < MONTHS[0] ? MONTH
 const upEv = () => S.events.filter((e) => e.date >= today()).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
 const evCount = (e) => S.sum[e.id] || { p: 0, e: 0, a: 0, n: 0 };
 const doneEv = () => S.events.filter((e) => evCount(e).n).sort((a, b) => a.date.localeCompare(b.date));
-function mst(id) { const r = { p: 0, e: 0, a: 0 }; S.events.forEach((e) => { const v = e.att[id]; if (v) r[v]++; }); r.n = r.p + r.e + r.a; r.rate = r.n ? Math.round((r.p / r.n) * 100) : null; return r; }
-function clubRate() { let p = 0, n = 0; doneEv().forEach((e) => { const c = evCount(e); p += c.p; n += c.n; }); return n ? Math.round((p / n) * 100) : 0; }
+function mst(id) { const r = { p: 0, e: 0, a: 0 }; S.events.forEach((e) => { const v = e.att[id]; if (v && (e.mandatory || v === 'p')) r[v]++; }); r.n = r.p + r.e + r.a; r.rate = r.n ? Math.round((r.p / r.n) * 100) : null; return r; }
+function clubRate() { let p = 0, n = 0; doneEv().filter((e) => e.mandatory).forEach((e) => { const c = evCount(e); p += c.p; n += c.n; }); return n ? Math.round((p / n) * 100) : 0; }
 const FEE = () => Number(S.club.fee) || 0;
 /* ---- cotisation per trimester: Sep–Nov, Dec–Feb, Mar–May, Jun–Aug; +late fee for each month late ---- */
 const mi = (ym) => { const [y, m] = ym.split('-').map(Number); return y * 12 + m - 1; };
@@ -127,8 +132,8 @@ const expIn = (k) => S.members.filter((m) => !['na', 'free'].includes(dueInfo(m,
 const duesTotal = () => S.duesList.reduce((a, d) => a + d.amount, 0);
 const owedIn = (k) => S.members.reduce((b, m) => { const d = dueInfo(m, k); return b + (d.st === 'due' ? d.amt : 0); }, 0);
 const vSold = () => S.vest.sales.reduce((a, x) => a + x.qty, 0);
-const vPaid = () => S.vest.sales.filter((x) => x.paid).reduce((a, x) => a + x.qty, 0) * S.vest.price;
-const vOwed = () => S.vest.sales.filter((x) => !x.paid).reduce((a, x) => a + x.qty, 0) * S.vest.price;
+const vPaid = () => S.vest.sales.filter((x) => x.paid).reduce((a, x) => a + x.qty * x.unit, 0);
+const vOwed = () => S.vest.sales.filter((x) => !x.paid).reduce((a, x) => a + x.qty * x.unit, 0);
 function fin() { const inc = S.tx.filter((x) => x.amount > 0).reduce((a, x) => a + x.amount, 0) + duesTotal() + vPaid(); const out = S.tx.filter((x) => x.amount < 0).reduce((a, x) => a - x.amount, 0); return { inc, out, bal: inc - out }; }
 const buyerName = (x) => (x.who ? (mem(x.who) || { name: '?' }).name : x.name);
 const comMembers = (cid) => S.members.filter((m) => m.com === cid);
@@ -160,7 +165,7 @@ async function load() {
     q(sb.rpc('commission_rates')),
     q(sb.from('absences').select('*').order('created_at', { ascending: false }))
   ]);
-  const evs = events.map((e) => ({ id: e.id, date: e.date, time: e.time, type: e.type, com: e.commission_id, title: e.title, place: e.place, att: {} }));
+  const evs = events.map((e) => ({ id: e.id, date: e.date, time: e.time, type: e.type, com: e.commission_id, title: e.title, place: e.place, mandatory: e.mandatory !== false, tr: e.tr || null, att: {} }));
   const byId = Object.fromEntries(evs.map((e) => [e.id, e]));
   att.forEach((a) => { if (byId[a.event_id]) byId[a.event_id].att[a.member_id] = a.status; });
   const D = {}, DL = dues.map((d) => ({ who: d.member_id, k: d.month, amount: d.amount != null ? Number(d.amount) : Number(club.fee) || 0, at: (d.paid_at || '').slice(0, 10) })); DL.forEach((d) => { (D[d.who] = D[d.who] || {})[d.k] = d; });
@@ -175,10 +180,10 @@ async function load() {
     dues: D,
     duesList: DL,
     tx: tx.map((x) => ({ id: x.id, date: x.date, amount: Number(x.amount), cat: x.category, label: x.label, raw: x })),
-    ann: ann.map((a) => ({ id: a.id, date: a.date, pin: a.pinned, title: a.title, body: a.body, raw: a })),
+    ann: ann.map((a) => ({ id: a.id, date: a.date, pin: a.pinned, title: a.title, body: a.body, tr: a.tr || null, raw: a })),
     abs: abs.map((a) => ({ id: a.id, ev: a.event_id, who: a.member_id, reason: a.reason, status: a.status, reply: a.reply, at: a.created_at })),
     tasks: tasks.map((k) => ({ id: k.id, who: k.assignee_id, com: k.commission_id, due: k.due, done: k.done, text: k.title, raw: k })),
-    vest: { price: Number(club.vest_price), stock: club.vest_stock, sales: sales.map((x) => ({ id: x.id, date: x.date, who: x.member_id, name: x.buyer_name, size: x.size, qty: x.qty, paid: x.paid, raw: x })) }
+    vest: { price: Number(club.vest_price), pricePerso: club.vest_price_perso != null ? Number(club.vest_price_perso) : 30, stock: club.vest_stock, sales: sales.map((x) => ({ id: x.id, date: x.date, who: x.member_id, name: x.buyer_name, size: x.size, qty: x.qty, paid: x.paid, kind: x.kind || 'standard', text: x.perso_text || '', unit: x.unit_price != null ? Number(x.unit_price) : x.kind === 'perso' ? (club.vest_price_perso != null ? Number(club.vest_price_perso) : 30) : Number(club.vest_price), raw: x })) }
   };
   lastLoad = Date.now();
   const meRow = S.members.find((m) => m.id === ME.id);
@@ -197,7 +202,7 @@ async function refresh() {
   const nab = isHR() && S.abs.find((a) => a.status === 'pending' && !oldAbs.has(a.id) && a.who !== ME.id), rev = S.abs.find((a) => a.who === ME.id && oldAbs.get(a.id) === 'pending' && a.status !== 'pending');
   if (rev) toast(t(rev.status === 'accepted' ? 'absAccepted' : 'absRejected') + (rev.reply ? ' — ' + rev.reply : ''));
   else if (nab) toast(t('newAbs', { name: (mem(nab.who) || { name: '' }).name }));
-  else if (nr) toast(t('newReq', { name: nr.name })); else if (na) toast(t('newAnn') + ' : ' + na.title); else if (ne) toast(t('newEv') + ' : ' + ne.title);
+  else if (nr) toast(t('newReq', { name: nr.name })); else if (na) toast(t('newAnn') + ' : ' + T_(na, 'title')); else if (ne) toast(t('newEv') + ' : ' + T_(ne, 'title'));
 }
 function scheduleRefresh() { clearTimeout(liveTimer); liveTimer = setTimeout(refresh, 700); }
 function startLive() {
@@ -284,18 +289,55 @@ function vPending() {
 }
 function absCard() {
   const list = absToReview(); if (!list.length) return '';
-  return `<section class="card" style="margin-top:14px;border-color:var(--pk)"><h2>${esc(t('absToReview'))}<span class="pill bad">${list.length}</span></h2><div class="list">${list.map((a) => { const m = mem(a.who), e = S.events.find((x) => x.id === a.ev); return `<div class="row" style="flex-direction:column;align-items:stretch;gap:8px"><div style="display:flex;gap:10px;align-items:center">${m ? av(m) : ''}<div class="grow"><b>${esc(m ? m.name : '?')}</b><small>${esc(e ? e.title + ' · ' + fd(e.date, { weekday: 'short', day: 'numeric', month: 'short' }) : '')}</small></div></div><p style="margin:0;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);white-space:pre-line">“${esc(a.reason)}”</p><input id="rep-${a.id}" maxlength="500" placeholder="${esc(t('absReplyPh'))}" style="font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:12px;padding:10px 12px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn gh" type="button" data-act="absNo" data-id="${a.id}" style="min-height:40px">${esc(t('absRefuse'))}</button><button class="btn" type="button" data-act="absOk" data-id="${a.id}" style="min-height:40px">${I.ok}${esc(t('absAccept'))}</button></div></div>`; }).join('')}</div></section>`;
+  return `<section class="card" style="margin-top:14px;border-color:var(--pk)"><h2>${esc(t('absToReview'))}<span class="pill bad">${list.length}</span></h2><div class="list">${list.map((a) => { const m = mem(a.who), e = S.events.find((x) => x.id === a.ev); return `<div class="row" style="flex-direction:column;align-items:stretch;gap:8px"><div style="display:flex;gap:10px;align-items:center">${m ? av(m) : ''}<div class="grow"><b>${esc(m ? m.name : '?')}</b><small>${esc(e ? T_(e, 'title') + ' · ' + fd(e.date, { weekday: 'short', day: 'numeric', month: 'short' }) : '')}</small></div></div><p style="margin:0;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);white-space:pre-line">“${esc(a.reason)}”</p><input id="rep-${a.id}" maxlength="500" placeholder="${esc(t('absReplyPh'))}" style="font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:12px;padding:10px 12px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn gh" type="button" data-act="absNo" data-id="${a.id}" style="min-height:40px">${esc(t('absRefuse'))}</button><button class="btn" type="button" data-act="absOk" data-id="${a.id}" style="min-height:40px">${I.ok}${esc(t('absAccept'))}</button></div></div>`; }).join('')}</div></section>`;
 }
+const mandPill = (e) => (e.mandatory ? `<span class="pill" style="background:rgba(255,111,156,.16);color:var(--pk)">${esc(t('mandatory'))}</span>` : `<span class="pill">${esc(t('optional'))}</span>`);
 function myAbsBlock(e) {
   if (e.date < today()) return '';
   const a = myAbs(e.id);
+  if (!e.mandatory) return a ? `<div class="row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px"><span class="pill" style="align-self:flex-start">${esc(t('wontCome'))}</span><button class="btn gh" type="button" data-act="absCancel" data-id="${a.id}" style="min-height:38px;align-self:flex-start">${esc(t('comingAfterAll'))}</button></div>` : `<button class="btn gh" type="button" data-act="skipEv" data-id="${e.id}">${esc(t('cantCome'))}</button><p class="note" style="margin:6px 0 0">${esc(t('optNote'))}</p>`;
   if (!a) return `<button class="btn gh" type="button" data-act="cantCome" data-id="${e.id}">${esc(t('cantCome'))}</button>`;
   const cls = a.status === 'accepted' ? 'ok' : a.status === 'rejected' ? 'bad' : 'g';
   return `<div class="row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px"><span class="pill ${cls}" style="align-self:flex-start">${esc(t(a.status === 'accepted' ? 'absAccepted' : a.status === 'rejected' ? 'absRejected' : 'absPending'))}</span><small style="color:var(--mut)">“${esc(a.reason)}”</small>${a.reply ? `<small><b>${esc(t('hrReply'))} :</b> ${esc(a.reply)}</small>` : ''}${a.status === 'pending' ? `<button class="btn gh" type="button" data-act="absCancel" data-id="${a.id}" style="min-height:38px;align-self:flex-start">${esc(t('absCancel'))}</button>` : ''}</div>`;
 }
 function absSheet(eid) {
   const e = S.events.find((x) => x.id === eid); if (!e) return;
-  modal(`<h2>${esc(t('cantCome'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(e.title)} · ${esc(fd(e.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</p><form class="f" id="fAbs" data-ev="${eid}"><label for="abs_r">${esc(t('absReasonL'))}<textarea id="abs_r" rows="4" minlength="5" maxlength="500" required placeholder="${esc(t('absReasonPh'))}"></textarea></label><p class="note" style="margin:0">${esc(t('absHow'))}</p><div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('cancel'))}</button><button class="btn" type="submit">${esc(t('send'))}</button></div></form>`);
+  modal(`<h2>${esc(t('cantCome'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(T_(e, 'title'))} · ${esc(fd(e.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</p><form class="f" id="fAbs" data-ev="${eid}"><label for="abs_r">${esc(t('absReasonL'))}<textarea id="abs_r" rows="4" minlength="5" maxlength="500" required placeholder="${esc(t('absReasonPh'))}"></textarea></label><p class="note" style="margin:0">${esc(t('absHow'))}</p><div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('cancel'))}</button><button class="btn" type="submit">${esc(t('send'))}</button></div></form>`);
+}
+const VAPID = 'BB-knFQSTZoHEMBhnJR-9bPlt7TFVGL0zMwqnWaXYRL4zQayazJV3C3LJuWSVebFdOtizit2mcjJPlv7tUeHhSo';
+const b64u = (x) => { const pad = '='.repeat((4 - (x.length % 4)) % 4), r = atob((x + pad).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, (c) => c.charCodeAt(0)); };
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+async function swReg() { return 'serviceWorker' in navigator ? navigator.serviceWorker.getRegistration() : null; }
+async function checkPush() {
+  if (DEMO) { UI.push = 'demo'; return; }
+  if (!('Notification' in window) || !('PushManager' in window) || !('serviceWorker' in navigator)) { UI.push = isIOS() ? 'ios' : 'unsupported'; return; }
+  const reg = await swReg(); const sub = reg && (await reg.pushManager.getSubscription());
+  UI.push = sub ? 'on' : Notification.permission === 'denied' ? 'denied' : 'off';
+  if (sub) savePush(sub); // keeps the phone linked to whoever is signed in, in their language
+}
+function savePush(sub) { const j = sub.toJSON(); return sb.rpc('save_push_sub', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, lang: UI.lang }); }
+async function pushOn() {
+  if (UI.push === 'demo') { toast(t('pushDemo')); return; }
+  if (UI.push === 'ios') { modal(`<h2>${esc(t('pushT'))}</h2><p>${esc(t('pushIOS'))}</p><div class="acts"><button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`); return; }
+  try {
+    const perm = await Notification.requestPermission(); if (perm !== 'granted') { UI.push = perm === 'denied' ? 'denied' : 'off'; render(); toast(t('pushDenied')); return; }
+    const reg = (await swReg()) || (await navigator.serviceWorker.register('./sw.js')); await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID) }));
+    const r = await savePush(sub); if (r && r.error) throw r.error;
+    UI.push = 'on'; render(); toast(t('pushOnOk'));
+  } catch (e) { toast(t('error') + ' — ' + errMsg(e)); }
+}
+async function pushOff() {
+  try { const reg = await swReg(); const sub = reg && (await reg.pushManager.getSubscription()); if (sub) { await sb.rpc('remove_push_sub', { endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch (_) { }
+  UI.push = 'off'; render();
+}
+function pushCard(banner) {
+  const st = UI.push; if (!st || st === 'unsupported') return '';
+  let asked = false; try { asked = !!localStorage.getItem('leotrack.pushAsk'); } catch (_) { }
+  if (banner && (st === 'on' || st === 'denied' || asked)) return '';
+  const body = st === 'on' ? t('pushIsOn') : st === 'denied' ? t('pushBlocked') : t('pushB');
+  const btns = st === 'on' ? `<button class="btn gh" type="button" data-act="pushOff">${esc(t('pushOffBtn'))}</button>` : st === 'denied' ? '' : `${banner ? `<button class="btn gh" type="button" data-act="pushLater">${esc(t('later'))}</button>` : ''}<button class="btn" type="button" data-act="pushOn">${I.bell}${esc(t('pushOnBtn'))}</button>`;
+  return `<section class="card" style="margin-top:14px;${banner ? 'border-color:var(--g)' : ''}"><h2>${I.bell.replace('<svg', '<svg width="20" height="20"')} ${esc(t('pushT'))}${st === 'on' ? `<span class="pill ok">${I.ok}</span>` : ''}</h2><p style="margin:-4px 0 12px;color:var(--mut);font-size:14px">${esc(body)}</p>${btns ? `<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">${btns}</div>` : ''}</section>`;
 }
 function inviteURL() { return `${location.origin}${location.pathname}#join/${S.club.join_code}`; }
 function inviteCard() {
@@ -314,9 +356,9 @@ function vHome() {
   const pin = [...S.ann].sort((a, b) => b.pin - a.pin || b.date.localeCompare(a.date))[0];
   const ct = curT(), myD = dueInfo(ME, ct), myPaid = ['paid', 'free', 'na'].includes(myD.st);
   const mine = e ? e.att[ME.id] : null;
-  const hero = e ? `<section class="hero"><div><span style="display:inline-flex;gap:8px;flex-wrap:wrap"><span class="pill g">${esc(t('next'))}</span>${comPill(e.com)}</span><h1>${esc(e.title)}</h1><div class="meta"><span>${I.cal}${esc(fd(e.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span>${I.clock}${esc(e.time)}</span>${e.place ? `<span>${I.pin}${esc(e.place)}</span>` : ''}</div>
+  const hero = e ? `<section class="hero"><div><span style="display:inline-flex;gap:8px;flex-wrap:wrap"><span class="pill g">${esc(t('next'))}</span>${mandPill(e)}${comPill(e.com)}</span><h1>${esc(T_(e, 'title'))}</h1><div class="meta"><span>${I.cal}${esc(fd(e.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span>${I.clock}${esc(e.time)}</span>${e.place ? `<span>${I.pin}${esc(e.place)}</span>` : ''}</div>
  ${e.date === today() ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px">${mine === 'p' ? `<span class="pill ok" style="font-size:14px;padding:10px 16px">${I.ok}${esc(t('isIn'))}</span>` : `<button class="btn" type="button" data-act="scan" data-id="${e.id}">${I.scan}${esc(t('here'))}</button>`}${can('att') ? `<button class="btn gh" type="button" data-act="qr" data-id="${e.id}">${esc(t('qr'))}</button>` : ''}</div>` : ''}</div>
- <button type="button" data-act="ev" data-id="${e.id}" style="background:none;border:0;padding:0;color:inherit" aria-label="${esc(e.title)}">${ring(Math.max(6, 100 - (daysTo(e.date) * 100) / 30), 132, 12, '#ffc21a', daysTo(e.date) ? `<div style="text-align:center"><div class="num" style="font-size:40px">${daysTo(e.date)}</div><small style="color:var(--mut);font-weight:700">${esc(t('days'))}</small></div>` : `<div class="num" style="font-size:19px;padding:0 10px">${esc(t('today'))}</div>`)}</button></section>`
+ <button type="button" data-act="ev" data-id="${e.id}" style="background:none;border:0;padding:0;color:inherit" aria-label="${esc(T_(e, 'title'))}">${ring(Math.max(6, 100 - (daysTo(e.date) * 100) / 30), 132, 12, '#ffc21a', daysTo(e.date) ? `<div style="text-align:center"><div class="num" style="font-size:40px">${daysTo(e.date)}</div><small style="color:var(--mut);font-weight:700">${esc(t('days'))}</small></div>` : `<div class="num" style="font-size:19px;padding:0 10px">${esc(t('today'))}</div>`)}</button></section>`
     : `<section class="hero"><div><h1>${esc(t('hello'))}, ${esc(first(ME.name))}</h1><p style="color:var(--mut)">${esc(t('nothing'))}</p>${can('events') ? `<a class="btn" href="#events" style="text-decoration:none;margin-top:10px">${I.plus}${esc(t('addEv'))}</a>` : ''}</div></section>`;
   const tiles = [];
   if (sees('stats')) tiles.push(tile(ring(clubRate(), 52, 7, '#ffc21a', ''), clubRate() + '%', t('att')));
@@ -329,14 +371,14 @@ function vHome() {
   else tiles.push(tile(icoBox('events'), upEv().length, t('upcoming')));
   const pick = !ME.com && ['member', 'recruit'].includes(role()) ? `<section class="card" style="margin-top:14px;border-color:var(--g)"><h2>${esc(t('chooseCom'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(t('chooseComB'))}</p><div class="g4">${S.coms.map((c) => `<button class="card comcard" type="button" data-act="pickCom" data-id="${c.id}" style="align-items:center;text-align:center">${comIco(c, 56)}<b>${esc(tr(c.name))}</b><small style="color:var(--mut)">${comMembers(c.id).length} ${esc(t('members').toLowerCase())}</small></button>`).join('')}</div></section>` : '';
   const req = can('members') && S.pending.length ? `<a href="#stats" class="card" style="display:flex;align-items:center;gap:14px;margin-top:14px;text-decoration:none;color:inherit;border-color:var(--g)"><div class="ico">${I.users}</div><b style="flex:1">${esc(t('reqBanner', { n: S.pending.length }))}</b><span class="pill g">${esc(t('see'))}</span></a>` : '';
-  return hero + req + absCard() + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
+  return hero + req + absCard() + pushCard(true) + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
  <div class="g3">
   <section class="card span2"><h2>${esc(t('trend'))}</h2>${doneEv().length ? `<div class="chart" data-chart="trend" style="height:190px"></div>` : empty('noData')}</section>
   ${mc ? comCard(mc) : `<section class="card"><h2>${esc(first(ME.name))}<span class="pill g">${st.rate ?? '–'}${st.rate != null ? '%' : ''}</span></h2><div style="display:flex;align-items:center;gap:18px">${ring(st.rate, 96, 11, '#ffc21a', `<b>${st.p}</b>`)}<div class="list" style="flex:1;gap:6px">${['p', 'e', 'a'].map((k) => `<div style="display:flex;justify-content:space-between;gap:8px"><span><i class="c${k}" style="display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px"></i>${esc(t(k))}</span><b class="num" style="font-size:16px">${st[k]}</b></div>`).join('')}</div></div></section>`}
  </div>
  <div class="g2" style="margin-top:14px">
   <section class="card"><h2>${esc(t('myTasks'))}<a href="#board" class="pill">${myT.length}</a></h2><div class="list">${myT.map(taskRow).join('') || empty('noTasks')}</div></section>
-  <section class="card"><h2>${esc(t('ann'))}${pin && pin.pin ? `<span class="pill g">${esc(t('pinned'))}</span>` : ''}</h2>${pin ? `<b style="font-size:19px;font-family:Sora,sans-serif">${esc(pin.title)}</b><p style="margin:6px 0 0;color:var(--mut);white-space:pre-line">${esc(pin.body)}</p>` : empty('noAnn')}</section>
+  <section class="card"><h2>${esc(t('ann'))}${pin && pin.pin ? `<span class="pill g">${esc(t('pinned'))}</span>` : ''}</h2>${pin ? `<b style="font-size:19px;font-family:Sora,sans-serif">${esc(T_(pin, 'title'))}</b><p style="margin:6px 0 0;color:var(--mut);white-space:pre-line">${esc(T_(pin, 'body'))}</p>` : empty('noAnn')}</section>
  </div>`;
 }
 function taskRow(k) {
@@ -359,22 +401,22 @@ function comSheet(cid) {
  <h3 style="font-size:15px;color:var(--mut);margin:0 0 8px">${esc(t('members'))}</h3><div class="list">${ms.map((m) => `<div class="row" style="padding:8px 10px">${av(m, m.id === c.head ? 'g' : '')}<div class="grow"><b>${esc(m.name)}</b><small>${m.id === c.head ? esc(t('head')) : ''}</small></div>${mv ? `<select class="msel" data-act-sel="move" data-id="${m.id}" aria-label="${esc(t('moveTo'))}" style="min-height:40px;padding:6px 8px;font-size:14px;max-width:44%"><option value="">${esc(t('noCom'))}</option>${S.coms.map((o) => `<option value="${o.id}" ${o.id === m.com ? 'selected' : ''}>${esc(tr(o.name))}</option>`).join('')}</select>` : ''}${can('coms') && m.id !== c.head ? `<button class="ib" type="button" data-act="mkhead" data-c="${cid}" data-id="${m.id}" title="${esc(t('makeHead'))}" aria-label="${esc(t('makeHead'))}">${I.crown}</button>` : ''}</div>`).join('') || empty('noMembers')}</div>
  ${mv && others.length ? `<div style="display:flex;gap:8px;margin-top:10px"><select class="msel" id="addToCom" style="flex:1" aria-label="${esc(t('addToCom'))}"><option value="">${esc(t('addToCom'))}…</option>${others.map((m) => `<option value="${m.id}">${esc(m.name)}${m.com ? ' · ' + esc(tr(com(m.com)?.name)) : ''}</option>`).join('')}</select><button class="btn" type="button" data-act="addToCom" data-c="${cid}">${I.plus}</button></div>` : ''}
  <h3 style="font-size:15px;color:var(--mut);margin:18px 0 8px;display:flex;justify-content:space-between;align-items:center">${esc(t('tasks'))}${canCom(cid) || can('board') ? `<button class="btn" type="button" data-act="addTask" data-c="${cid}" style="min-height:38px">${I.plus}${esc(t('addTask'))}</button>` : ''}</h3><div class="list">${ks.map(taskRow).join('') || empty('noTasks')}</div>
- ${evs.length ? `<h3 style="font-size:15px;color:var(--mut);margin:18px 0 8px">${esc(t('upcoming'))}</h3><div class="list">${evs.map((e) => `<button class="row" type="button" data-act="ev" data-id="${e.id}">${dc(e.date)}<div class="grow"><b>${esc(e.title)}</b><small>${esc(e.time)} · ${esc(e.place)}</small></div></button>`).join('')}</div>` : ''}
+ ${evs.length ? `<h3 style="font-size:15px;color:var(--mut);margin:18px 0 8px">${esc(t('upcoming'))}</h3><div class="list">${evs.map((e) => `<button class="row" type="button" data-act="ev" data-id="${e.id}">${dc(e.date)}<div class="grow"><b>${esc(T_(e, 'title'))}</b><small>${esc(e.time)} · ${esc(e.place)}</small></div></button>`).join('')}</div>` : ''}
  <div class="acts"><button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`);
 }
 
 function vEvents() {
   const up = upEv(), past = S.events.filter((e) => e.date < today()).sort((a, b) => b.date.localeCompare(a.date));
   return ph('events', roTag('events')) + `
- <div class="hscroll">${up.map((e) => { const c = com(e.com); return `<button class="card" type="button" data-act="ev" data-id="${e.id}" style="text-align:start;color:inherit;display:flex;flex-direction:column;gap:12px;min-height:200px"><div style="display:flex;justify-content:space-between;align-items:flex-start;width:100%"><div><div class="num" style="font-size:44px;color:${c ? esc(c.color) : 'var(--g)'}">${pd(e.date).getDate()}</div><small style="color:var(--mut);font-weight:700;text-transform:capitalize">${esc(fd(e.date, { weekday: 'short', month: 'long' }))}</small></div><span class="pill g">${esc(when(e.date))}</span></div><h3 style="font-size:20px">${esc(e.title)}</h3><span style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto"><span class="pill">${esc(e.time)}</span>${comPill(e.com)}</span></button>`; }).join('') || empty('nothing')}</div>
+ <div class="hscroll">${up.map((e) => { const c = com(e.com); return `<button class="card" type="button" data-act="ev" data-id="${e.id}" style="text-align:start;color:inherit;display:flex;flex-direction:column;gap:12px;min-height:200px"><div style="display:flex;justify-content:space-between;align-items:flex-start;width:100%"><div><div class="num" style="font-size:44px;color:${c ? esc(c.color) : 'var(--g)'}">${pd(e.date).getDate()}</div><small style="color:var(--mut);font-weight:700;text-transform:capitalize">${esc(fd(e.date, { weekday: 'short', month: 'long' }))}</small></div><span class="pill g">${esc(when(e.date))}</span></div><h3 style="font-size:20px">${esc(T_(e, 'title'))}</h3><span style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto"><span class="pill">${esc(e.time)}</span>${mandPill(e)}${comPill(e.com)}</span></button>`; }).join('') || empty('nothing')}</div>
  <h2 style="font-size:20px;margin:26px 0 12px">${esc(t('past'))}</h2>
- <div class="list">${past.map((e) => { const c = evCount(e); return `<button class="row card" style="padding:10px 12px" type="button" data-act="ev" data-id="${e.id}">${dc(e.date)}<div class="grow"><b>${esc(e.title)}</b>${c.n ? `<div class="bar" style="margin-top:8px"><i class="cp" style="width:${(c.p / c.n) * 100}%"></i><i class="ce" style="width:${(c.e / c.n) * 100}%"></i><i class="ca" style="width:${(c.a / c.n) * 100}%"></i></div>` : ''}</div><span class="pill g">${I.users}${c.p}</span></button>`; }).join('') || empty('nothing')}</div>`;
+ <div class="list">${past.map((e) => { const c = evCount(e); return `<button class="row card" style="padding:10px 12px" type="button" data-act="ev" data-id="${e.id}">${dc(e.date)}<div class="grow"><b>${esc(T_(e, 'title'))}</b>${c.n ? `<div class="bar" style="margin-top:8px"><i class="cp" style="width:${(c.p / c.n) * 100}%"></i><i class="ce" style="width:${(c.e / c.n) * 100}%"></i><i class="ca" style="width:${(c.a / c.n) * 100}%"></i></div>` : ''}</div><span class="pill g">${I.users}${c.p}</span></button>`; }).join('') || empty('nothing')}</div>`;
 }
 function evSheet(id) {
   const e = S.events.find((x) => x.id === id); if (!e) return;
   const go = e.date <= today(), ed = can('att') && go, c = evCount(e), mine = e.att[ME.id];
   const ic = { p: I.ok, e: `<svg viewBox="0 0 24 24" ${P} stroke-width="3"><path d="M12 7v6M12 17v.5"/></svg>`, a: I.minus };
-  modal(`<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><span style="display:inline-flex;gap:6px;flex-wrap:wrap"><span class="pill">${esc(t(e.type))}</span>${comPill(e.com)}</span><h2 style="margin-top:10px">${esc(e.title)}</h2></div>${go && c.n ? ring((c.p / (S.members.length || 1)) * 100, 64, 8, '#ffc21a', `<b>${c.p}</b>`) : ''}</div>
+  modal(`<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><span style="display:inline-flex;gap:6px;flex-wrap:wrap"><span class="pill">${esc(t(e.type))}</span>${mandPill(e)}${comPill(e.com)}</span><h2 style="margin-top:10px">${esc(T_(e, 'title'))}</h2>${trNote(e)}</div>${go && c.n ? ring((c.p / (S.members.length || 1)) * 100, 64, 8, '#ffc21a', `<b>${c.p}</b>`) : ''}</div>
  <div class="meta" style="margin-bottom:16px"><span>${I.cal}${esc(fd(e.date, { weekday: 'short', day: 'numeric', month: 'long' }))}</span><span>${I.clock}${esc(e.time)}</span>${e.place ? `<span>${I.pin}${esc(e.place)}</span>` : ''}</div>
  ${go ? (can('att') ? `<div class="list">${S.members.map((m) => { const s = e.att[m.id]; return `<div class="row" style="padding:7px 10px">${av(m)}<div class="grow"><b style="font-size:15px">${esc(m.name)}</b></div><div class="seg" role="group" aria-label="${esc(m.name)}">${['p', 'e', 'a'].map((k) => `<button type="button" data-v="${k}" aria-pressed="${s === k}" data-act="att" data-ev="${e.id}" data-m="${m.id}" title="${esc(t(k))}" aria-label="${esc(t(k))}" ${ed ? '' : 'disabled'}>${ic[k]}</button>`).join('')}</div></div>`; }).join('')}</div>
  <div class="leg">${['p', 'e', 'a'].map((k) => `<span><i class="c${k}"></i>${esc(t(k))}</span>`).join('')}</div>` : `<div class="row">${av(ME, 'g')}<div class="grow"><b>${esc(ME.name)}</b></div><span class="pill ${mine === 'p' ? 'g' : mine === 'a' ? 'bad' : ''}">${esc(mine ? t(mine) : '–')}</span></div>`) : `<p class="empty">${esc(t('notYet'))}</p>`}
@@ -420,9 +462,9 @@ function profile(id, page) {
  ${canEdit ? `<form class="f" id="fRole" data-id="${m.id}" style="margin-top:18px;border-top:1px solid var(--line);padding-top:16px">${inp('f_n', 'name', 'text', m.name)}<div class="two">${sel('f_r', 'role', roleOpts(m.role))}${sel('f_c', 'com', comSelect(m))}</div><div class="acts"><button class="btn gh" type="button" data-act="delMem" data-id="${m.id}">${esc(t('removeMem'))}</button><button class="btn" type="submit">${esc(t('save'))}</button></div></form>` : ''}`;
 }
 function vMe() {
-  return ph('me', `<button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button>`) + `<section class="card">${profile(ME.id, true)}</section>
+  return ph('me', `<button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button>`) + `<section class="card">${profile(ME.id, true)}</section>${pushCard(false)}
  <section class="card" style="margin-top:14px"><h2>${esc(t('myTasks'))}</h2><div class="list">${S.tasks.filter((k) => k.who === ME.id).sort((a, b) => a.done - b.done || a.due.localeCompare(b.due)).map(taskRow).join('') || empty('noTasks')}</div></section>
- ${can('club') ? `<section class="card" style="margin-top:14px"><h2>${I.gear.replace('<svg', '<svg width="20" height="20"')} ${esc(t('settings'))}</h2><form class="f" id="fSettings">${isPres() ? inp('s_name', 'clubName', 'text', S.club.name) : ''}<div class="two">${inp('s_fee', 'feeL', 'number', S.club.fee, true, 'min="0" step="0.5"')}${inp('s_late', 'lateL', 'number', S.club.late_fee ?? 5, true, 'min="0" step="0.5"')}</div><div class="two">${inp('s_vp', 'vestPrice', 'number', S.club.vest_price, true, 'min="0" step="0.5"')}</div><div class="acts"><button class="btn" type="submit">${esc(t('save'))}</button></div></form></section>` : ''}
+ ${can('club') ? `<section class="card" style="margin-top:14px"><h2>${I.gear.replace('<svg', '<svg width="20" height="20"')} ${esc(t('settings'))}</h2><form class="f" id="fSettings">${isPres() ? inp('s_name', 'clubName', 'text', S.club.name) : ''}<div class="two">${inp('s_fee', 'feeL', 'number', S.club.fee, true, 'min="0" step="0.5"')}${inp('s_late', 'lateL', 'number', S.club.late_fee ?? 5, true, 'min="0" step="0.5"')}</div><div class="two">${inp('s_vp', 'vestPrice', 'number', S.club.vest_price, true, 'min="0" step="0.5"')}${inp('s_vpp', 'vestPriceP', 'number', S.club.vest_price_perso ?? 30, true, 'min="0" step="0.5"')}</div><div class="acts"><button class="btn" type="submit">${esc(t('save'))}</button></div></form></section>` : ''}
  <p class="note">LeoTrack · ${esc(S.club.name)}</p>`;
 }
 
@@ -462,7 +504,7 @@ function vVests() {
   return ph('vests', roTag('vests')) + `
  <div class="g3">
   <section class="card span2" style="display:flex;align-items:center;gap:clamp(12px,3vw,30px);flex-wrap:wrap;background:radial-gradient(380px circle at var(--cx,30%) var(--cy,30%),rgba(255,194,26,.3),transparent 60%),linear-gradient(135deg,rgba(143,26,61,.9),rgba(60,8,26,.9))">
-   ${VEST}<div style="flex:1;min-width:180px"><div class="num" style="font-size:clamp(44px,7vw,72px);color:var(--g)">${sold}</div><small style="color:var(--mut);font-weight:700">${esc(t('sold'))} · ${esc(money(v.price))}</small>
+   ${VEST}<div style="flex:1;min-width:180px"><div class="num" style="font-size:clamp(44px,7vw,72px);color:var(--g)">${sold}</div><small style="color:var(--mut);font-weight:700">${esc(t('sold'))}</small><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><span class="pill g">${esc(t('vStd'))} · ${esc(money(v.price))}</span><span class="pill">${esc(t('vPerso'))} · ${esc(money(v.pricePerso))}</span></div>
    <div class="bar" style="height:12px;margin-top:14px"><i class="cp" style="width:${v.stock ? Math.min(100, (sold / v.stock) * 100) : 0}%"></i></div>
    <div style="display:flex;justify-content:space-between;margin-top:6px;font-size:13px;color:var(--mut)"><span>${left} ${esc(t('left'))}</span><span>${v.stock}</span></div>
    ${can('vests') ? `<button class="btn gh" type="button" data-act="restock" style="margin-top:12px;min-height:40px">${I.box}${esc(t('restock'))}</button>` : ''}</div>
@@ -474,7 +516,7 @@ function vVests() {
   <section class="card"><h2>${esc(t('perMonth'))}</h2><div class="cols" style="height:130px">${months.map((x, i) => `<div><em>${pm[i]}</em><i style="height:${(pm[i] / pmx) * 100}%"></i><span>${esc(mS(x)).slice(0, 3)}</span></div>`).join('')}</div></section>
  </div>
  <section class="card" style="margin-top:14px"><h2>${esc(t('sales'))}<span class="pill">${v.sales.length}</span></h2><div class="list">
- ${v.sales.map((x) => `<div class="row"><div class="av ${x.who ? '' : 'g'}">${esc(ini(buyerName(x) || '?'))}</div><div class="grow"><b>${esc(buyerName(x))}</b><small>${esc(fd(x.date))}</small></div><span class="pill">${esc(x.size)}${x.qty > 1 ? ' ×' + x.qty : ''}</span><button type="button" class="pill ${x.paid ? 'ok' : 'bad'}" style="border:0;min-height:32px" data-act="vpaid" data-id="${x.id}" ${can('vests') ? '' : 'disabled'}>${esc(t(x.paid ? 'paid' : 'unpaid'))}</button>${can('vests') ? `<button class="ib" type="button" data-act="delSale" data-id="${x.id}" aria-label="${esc(t('del'))}">${I.x}</button>` : ''}</div>`).join('') || empty('noData')}
+ ${v.sales.map((x) => `<div class="row"><div class="av ${x.who ? '' : 'g'}">${esc(ini(buyerName(x) || '?'))}</div><div class="grow"><b>${esc(buyerName(x))}</b><small>${esc(fd(x.date))} · ${esc(t(x.kind === 'perso' ? 'vPerso' : 'vStd'))}${x.text ? ' « ' + esc(x.text) + ' »' : ''} · ${esc(money(x.qty * x.unit))}</small></div><span class="pill">${esc(x.size)}${x.qty > 1 ? ' ×' + x.qty : ''}</span><button type="button" class="pill ${x.paid ? 'ok' : 'bad'}" style="border:0;min-height:32px" data-act="vpaid" data-id="${x.id}" ${can('vests') ? '' : 'disabled'}>${esc(t(x.paid ? 'paid' : 'unpaid'))}</button>${can('vests') ? `<button class="ib" type="button" data-act="delSale" data-id="${x.id}" aria-label="${esc(t('del'))}">${I.x}</button>` : ''}</div>`).join('') || empty('noData')}
  </div></section>`;
 }
 
@@ -505,7 +547,7 @@ function vBoard() {
   ks = [...ks].sort((a, b) => a.done - b.done || a.due.localeCompare(b.due));
   const tab = UI.bTab;
   return ph('board') + `<div class="seg2">${['ann', 'tasks'].map((k) => `<button type="button" data-act="btab" data-k="${k}" aria-pressed="${tab === k}">${esc(t(k))}</button>`).join('')}</div>
- ${tab === 'ann' ? `<div class="g3">${anns.map((a) => `<article class="card">${a.pin ? `<span class="pill g" style="margin-bottom:10px">${esc(t('pinned'))}</span>` : ''}<h3 style="font-size:20px">${esc(a.title)}</h3><p style="margin:8px 0 12px;color:var(--mut);white-space:pre-line">${esc(a.body)}</p><div style="display:flex;justify-content:space-between;align-items:center"><small style="color:var(--mut)">${esc(fd(a.date))}</small>${can('board') ? `<button class="ib" type="button" data-act="delAnn" data-id="${a.id}" aria-label="${esc(t('del'))}">${I.x}</button>` : ''}</div></article>`).join('') || empty('noAnn')}</div>`
+ ${tab === 'ann' ? `<div class="g3">${anns.map((a) => `<article class="card">${a.pin ? `<span class="pill g" style="margin-bottom:10px">${esc(t('pinned'))}</span>` : ''}<h3 style="font-size:20px">${esc(T_(a, 'title'))}</h3><p style="margin:8px 0 4px;color:var(--mut);white-space:pre-line">${esc(T_(a, 'body'))}</p>${trNote(a)}<div style="height:8px"></div><div style="display:flex;justify-content:space-between;align-items:center"><small style="color:var(--mut)">${esc(fd(a.date))}</small>${can('board') ? `<button class="ib" type="button" data-act="delAnn" data-id="${a.id}" aria-label="${esc(t('del'))}">${I.x}</button>` : ''}</div></article>`).join('') || empty('noAnn')}</div>`
       : `<section class="card"><div class="seg2">${['mine', 'open', 'all'].map((x) => `<button type="button" data-act="tf" data-f="${x}" aria-pressed="${f === x}">${esc(t(x))}</button>`).join('')}${S.coms.filter((c) => inBureau(ME) || c.id === ME.com).map((c) => `<button type="button" data-act="tf" data-f="${c.id}" aria-pressed="${f === c.id}" title="${esc(tr(c.name))}" aria-label="${esc(tr(c.name))}" style="${f === c.id ? `background:${esc(c.color)}` : `color:${esc(c.color)}`}">${I[c.icon] || I.coms}</button>`).join('')}</div><div class="list">${ks.map(taskRow).join('') || empty('noTasks')}</div></section>`}`;
 }
 
@@ -523,11 +565,11 @@ function drawCharts() {
     }
     if (k === 'events') {
       const ev = doneEv().slice(-10), n = Math.max(1, ...ev.map((e) => evCount(e).n), S.members.length); if (!ev.length) return; const step = iw / ev.length, bw = Math.min(46, step * 0.62);
-      s = grid([0, Math.round(n / 2), n], (v) => v) + ev.map((e, i) => { const c = evCount(e), x = pl + i * step + (step - bw) / 2; let y = pt + ih; const seg = [['p', '#ffc21a'], ['e', '#ff6f9c'], ['a', 'rgba(255,255,255,.22)']].map(([kk, col]) => { const hh = (c[kk] / n) * ih; y -= hh; return hh ? `<rect x="${x}" y="${y}" width="${bw}" height="${hh}" rx="${Math.min(6, bw / 4)}" fill="${col}"/>` : ''; }).join(''); const ph_ = (c.p / n) * ih; return `<g><title>${esc(e.title)} — ${esc(t('p'))} ${c.p} · ${esc(t('e'))} ${c.e} · ${esc(t('a'))} ${c.a}</title>${seg}<text class="v" x="${x + bw / 2}" y="${pt + ih - ph_ + (ph_ > 22 ? 16 : -6)}" text-anchor="middle" style="fill:${ph_ > 22 ? '#2a1300' : '#fff'}">${c.p}</text><text x="${x + bw / 2}" y="${h - 8}" text-anchor="middle">${esc(fd(e.date))}</text></g>`; }).join('');
+      s = grid([0, Math.round(n / 2), n], (v) => v) + ev.map((e, i) => { const c = evCount(e), x = pl + i * step + (step - bw) / 2; let y = pt + ih; const seg = [['p', '#ffc21a'], ['e', '#ff6f9c'], ['a', 'rgba(255,255,255,.22)']].map(([kk, col]) => { const hh = (c[kk] / n) * ih; y -= hh; return hh ? `<rect x="${x}" y="${y}" width="${bw}" height="${hh}" rx="${Math.min(6, bw / 4)}" fill="${col}"/>` : ''; }).join(''); const ph_ = (c.p / n) * ih; return `<g><title>${esc(T_(e, 'title'))} — ${esc(t('p'))} ${c.p} · ${esc(t('e'))} ${c.e} · ${esc(t('a'))} ${c.a}</title>${seg}<text class="v" x="${x + bw / 2}" y="${pt + ih - ph_ + (ph_ > 22 ? 16 : -6)}" text-anchor="middle" style="fill:${ph_ > 22 ? '#2a1300' : '#fff'}">${c.p}</text><text x="${x + bw / 2}" y="${h - 8}" text-anchor="middle">${esc(fd(e.date))}</text></g>`; }).join('');
     }
     if (k === 'money') {
       const ms = MONTHS.filter((x) => x <= curM());
-      const data = ms.map((x) => { const inc = S.tx.filter((q) => q.amount > 0 && q.date.startsWith(x)).reduce((a, q) => a + q.amount, 0) + S.duesList.filter((d) => d.at.startsWith(x)).reduce((a, d) => a + d.amount, 0) + S.vest.sales.filter((v) => v.paid && v.date.startsWith(x)).reduce((a, v) => a + v.qty, 0) * S.vest.price; const out = S.tx.filter((q) => q.amount < 0 && q.date.startsWith(x)).reduce((a, q) => a - q.amount, 0); return [x, inc, out]; });
+      const data = ms.map((x) => { const inc = S.tx.filter((q) => q.amount > 0 && q.date.startsWith(x)).reduce((a, q) => a + q.amount, 0) + S.duesList.filter((d) => d.at.startsWith(x)).reduce((a, d) => a + d.amount, 0) + S.vest.sales.filter((v) => v.paid && v.date.startsWith(x)).reduce((a, v) => a + v.qty * v.unit, 0); const out = S.tx.filter((q) => q.amount < 0 && q.date.startsWith(x)).reduce((a, q) => a - q.amount, 0); return [x, inc, out]; });
       const mx = Math.max(100, ...data.map((d) => Math.max(d[1], d[2]))); const top = Math.ceil(mx / 200) * 200; const step = iw / data.length, bw = Math.min(22, step * 0.32);
       s = [0, top / 2, top].map((v) => { const y = pt + ih - (v / top) * ih; return `<line x1="${pl}" x2="${w - pr}" y1="${y}" y2="${y}" stroke="rgba(255,255,255,.08)"/><text x="${pl - 6}" y="${y + 4}" text-anchor="end">${v >= 1000 ? v / 1000 + 'k' : v}</text>`; }).join('') + data.map(([x, inc, out], i) => { const cx = pl + i * step + step / 2, hi = (inc / top) * ih, ho = (out / top) * ih; return `<g><title>${esc(mN(x))}: +${inc} / −${out} ${esc(t('cur'))}</title><rect x="${cx - bw - 2}" y="${pt + ih - hi}" width="${bw}" height="${Math.max(2, hi)}" rx="5" fill="#ffc21a"/><rect x="${cx + 2}" y="${pt + ih - ho}" width="${bw}" height="${Math.max(2, ho)}" rx="5" fill="#ff6f9c"/><text x="${cx}" y="${h - 8}" text-anchor="middle">${esc(mS(x)).slice(0, 4)}</text></g>`; }).join('');
     }
@@ -540,7 +582,7 @@ let qrTimer = null;
 const checkinURL = (eid, code) => `${location.origin}${location.pathname}#checkin/${eid}/${code}`;
 async function qrSheet(id) {
   const e = S.events.find((x) => x.id === id); if (!e) return;
-  modal(`<h2>${esc(t('qr'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(e.title)}</p><div class="qrbox" id="qrImg"><div style="display:grid;place-items:center;height:240px"><div class="spin" style="border-color:rgba(0,0,0,.1);border-top-color:#6e0f2c"></div></div></div><div style="text-align:center;margin-top:14px"><div class="num" id="qrCode" style="font-size:44px;letter-spacing:.2em;direction:ltr"></div><div class="bar" style="max-width:290px;margin:10px auto 6px"><i class="cp" id="qrBar"></i></div><small id="qrLeft" style="color:var(--mut)"></small></div><div style="display:flex;justify-content:center;margin-top:14px"><span class="pill g" id="qrCount"></span></div><div class="acts"><button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`);
+  modal(`<h2>${esc(t('qr'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(T_(e, 'title'))}</p><div class="qrbox" id="qrImg"><div style="display:grid;place-items:center;height:240px"><div class="spin" style="border-color:rgba(0,0,0,.1);border-top-color:#6e0f2c"></div></div></div><div style="text-align:center;margin-top:14px"><div class="num" id="qrCode" style="font-size:44px;letter-spacing:.2em;direction:ltr"></div><div class="bar" style="max-width:290px;margin:10px auto 6px"><i class="cp" id="qrBar"></i></div><small id="qrLeft" style="color:var(--mut)"></small></div><div style="display:flex;justify-content:center;margin-top:14px"><span class="pill g" id="qrCount"></span></div><div class="acts"><button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`);
   let left = 0, code = '', tick = 0, busy = false;
   const fetchCode = async () => { if (busy) return; busy = true; try { const r = await q(sb.rpc('current_checkin_code', { eid: id })); code = r.code; left = r.seconds_left; const qq = qrcode(0, 'M'); qq.addData(checkinURL(id, code)); qq.make(); if ($('#qrImg')) { $('#qrImg').innerHTML = qq.createSvgTag({ cellSize: 6, margin: 1, scalable: true }); $('#qrCode').textContent = code; } } catch (err) { toast(errMsg(err)); } busy = false; };
   const refreshCount = async () => { try { const sum = await q(sb.rpc('attendance_summary')); const r = sum.find((s) => s.event_id === id); if ($('#qrCount')) $('#qrCount').textContent = (r ? r.p : 0) + ' ' + t('present'); } catch (err) { } };
@@ -556,7 +598,7 @@ async function doCheckin(eid, code) {
 }
 function scanSheet(eid) {
   const e = S.events.find((x) => x.id === eid); if (!e) return;
-  modal(`<h2>${esc(t('here'))}</h2><p style="margin:-6px 0 16px;color:var(--mut)">${esc(e.title)}</p>
+  modal(`<h2>${esc(t('here'))}</h2><p style="margin:-6px 0 16px;color:var(--mut)">${esc(T_(e, 'title'))}</p>
  <div class="scanbox" id="scanBox" hidden><video id="scanVid" playsinline muted></video><i></i></div>
  <div style="display:flex;justify-content:center;margin:12px 0"><button class="btn gh" type="button" data-act="startScan">${I.cam}${esc(t('scanQR'))}</button></div>
  <form class="f" id="fCheck" data-ev="${eid}"><label for="ck">${esc(t('scan'))}<input id="ck" inputmode="numeric" maxlength="4" autocomplete="off" required style="text-align:center;font:800 34px Sora,sans-serif;letter-spacing:.3em;direction:ltr;min-height:70px"></label><div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('cancel'))}</button><button class="btn" type="submit">${I.ok}${esc(t('here'))}</button></div></form>`);
@@ -586,12 +628,12 @@ const inp = (id, l, type = 'text', val = '', req = true, extra = '') => `<label 
 const sel = (id, l, o) => `<label for="${id}">${esc(t(l))}<select id="${id}">${o}</select></label>`;
 const comOpts = (only, selc) => S.coms.filter((c) => !only || canCom(c.id) || can('board')).map((c) => `<option value="${c.id}" ${c.id === selc ? 'selected' : ''}>${esc(tr(c.name))}</option>`).join('');
 const OPEN = {
-  addEv: () => modal(form('fEv', 'addEv', inp('f_t', 'title', 'text', '', true, 'maxlength="140"') + `<div class="two">${inp('f_d', 'date', 'date', today())}${inp('f_h', 'time', 'time', '10:00')}</div>` + inp('f_p', 'place', 'text', '', false) + `<div class="two">${sel('f_y', 'type', ['service', 'meeting', 'fund'].map((x) => `<option value="${x}">${esc(t(x))}</option>`).join(''))}${sel('f_c', 'organizer', `<option value="">—</option>` + comOpts(false))}</div>`)),
+  addEv: () => modal(form('fEv', 'addEv', inp('f_t', 'title', 'text', '', true, 'maxlength="140"') + `<div class="two">${inp('f_d', 'date', 'date', today())}${inp('f_h', 'time', 'time', '10:00')}</div>` + inp('f_p', 'place', 'text', '', false) + `<div class="two">${sel('f_y', 'type', ['service', 'meeting', 'fund'].map((x) => `<option value="${x}">${esc(t(x))}</option>`).join(''))}${sel('f_c', 'organizer', `<option value="">—</option>` + comOpts(false))}</div>` + sel('f_m', 'attendanceL', `<option value="1">${esc(t('mandatory'))}</option><option value="0">${esc(t('optional'))}</option>`) + `<p class="note" style="margin:0">${esc(t('mandHint'))}</p>`)),
   addAnn: () => modal(form('fAnn', 'addAnn', inp('f_t', 'title', 'text', '', true, 'maxlength="140"') + `<label for="f_b">${esc(t('body'))}<textarea id="f_b" rows="4" maxlength="2000"></textarea></label><label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="f_pin" style="width:22px;height:22px;min-height:0"> ${esc(t('pinned'))}</label>`)),
   addTask: (b) => { const pre = (b && b.dataset.c) || (headOf(ME.id) || {}).id; modal(form('fTask', 'addTask', inp('f_t', 'title', 'text', '', true, 'maxlength="140"') + sel('f_c', 'com', comOpts(true, pre)) + `<div class="two">${sel('f_w', 'assignee', `<option value="">—</option>` + S.members.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join(''))}${inp('f_d', 'due', 'date', today())}</div>`)); },
   addTx: () => modal(form('fTx', 'addTx', inp('f_t', 'label', 'text', '', true, 'maxlength="140"') + `<div class="two">${sel('f_k', 'kind', `<option value="out">${esc(t('expense'))}</option><option value="in">${esc(t('income'))}</option>`)}${inp('f_a', 'amount', 'number', '', true, 'min="0" step="0.001" inputmode="decimal"')}</div><div class="two">${sel('f_c', 'cat', ['supplies', 'transport', 'event', 'vests', 'donation', 'fund', 'other'].map((c) => `<option value="${c}">${esc(t('c_' + c))}</option>`).join(''))}${inp('f_d', 'date', 'date', today())}</div>`)),
   addMem: () => modal(form('fMem', 'addMem', inp('f_t', 'name', 'text', '', true, 'minlength="2" maxlength="80"') + inp('f_e', 'email', 'email') + `<div class="two">${sel('f_r', 'role', ['member', 'recruit', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'].concat(isPres() ? ['president'] : []).map((r) => `<option value="${r}">${esc(t('r_' + r))}</option>`).join(''))}${sel('f_c', 'com', `<option value="">${esc(t('noCom'))}</option>` + comOpts(false))}</div><p class="note" style="margin:0">${esc(t('inviteHint'))}</p>`)),
-  sell: () => modal(form('fSell', 'sell', `<div style="display:flex;justify-content:center">${VEST}</div>` + sel('f_w', 'buyer', S.members.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('') + `<option value="">${esc(t('otherBuyer'))}</option>`) + `<label for="f_n" id="f_nl" hidden>${esc(t('otherBuyer'))}<input id="f_n" type="text" maxlength="80"></label><div><div style="font-size:13.5px;font-weight:700;color:var(--mut);margin-bottom:6px">${esc(t('size'))}</div><div class="sizes" role="radiogroup">${SIZES.map((z, i) => `<label><input type="radio" name="sz" value="${z}" ${i === 1 ? 'checked' : ''}><span>${z}</span></label>`).join('')}</div></div><div class="two">${inp('f_q', 'qty', 'number', '1', true, 'min="1" max="100" step="1" inputmode="numeric"')}${inp('f_d', 'date', 'date', today())}</div><label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="f_pd" checked style="width:22px;height:22px;min-height:0"> ${esc(t('paid'))} · ${esc(money(S.vest.price))}</label>`)),
+  sell: () => modal(form('fSell', 'sell', `<div style="display:flex;justify-content:center">${VEST}</div>` + sel('f_w', 'buyer', S.members.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('') + `<option value="">${esc(t('otherBuyer'))}</option>`) + `<label for="f_n" id="f_nl" hidden>${esc(t('otherBuyer'))}<input id="f_n" type="text" maxlength="80"></label><div><div style="font-size:13.5px;font-weight:700;color:var(--mut);margin-bottom:6px">${esc(t('size'))}</div><div class="sizes" role="radiogroup">${SIZES.map((z, i) => `<label><input type="radio" name="sz" value="${z}" ${i === 1 ? 'checked' : ''}><span>${z}</span></label>`).join('')}</div></div><div class="two">${inp('f_q', 'qty', 'number', '1', true, 'min="1" max="100" step="1" inputmode="numeric"')}${inp('f_d', 'date', 'date', today())}</div><div><div style="font-size:13.5px;font-weight:700;color:var(--mut);margin-bottom:6px">${esc(t('vKind'))}</div><div class="sizes" role="radiogroup" style="grid-template-columns:1fr 1fr"><label><input type="radio" name="vk" value="standard" checked><span>${esc(t('vStd'))} · ${esc(money(S.vest.price))}</span></label><label><input type="radio" name="vk" value="perso"><span>${esc(t('vPerso'))} · ${esc(money(S.vest.pricePerso))}</span></label></div></div><label for="f_pt" id="f_ptl" hidden>${esc(t('vText'))}<input id="f_pt" type="text" maxlength="60" placeholder="${esc(t('vTextPh'))}"></label><label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="f_pd" checked style="width:22px;height:22px;min-height:0"> ${esc(t('paid'))}</label>`)),
   restock: () => modal(form('fStock', 'restock', inp('f_q', 'qty', 'number', '10', true, 'min="1" step="1" inputmode="numeric"'))),
   addPick: () => modal(`<h2>${esc(t('add'))}</h2><div class="g2"><button class="btn" type="button" data-act="addAnn" style="min-height:64px">${I.board}${esc(t('addAnn'))}</button><button class="btn" type="button" data-act="addTask" style="min-height:64px">${I.ok}${esc(t('addTask'))}</button></div><div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('close'))}</button></div>`)
 };
@@ -644,13 +686,13 @@ async function enter() {
     }
     try { localStorage.removeItem(JOIN_KEY); } catch (e) { }
     ME = { ...m, com: m.commission_id };
-    await load(); phase = 'app'; route(); startLive();
+    await load(); phase = 'app'; route(); startLive(); checkPush().then(render).catch(() => { });
   } catch (e) { phase = 'onboard'; render(); toast(t('error') + ' — ' + errMsg(e)); }
 }
 
 /* ---------------- events ---------------- */
 document.addEventListener('click', async (ev) => {
-  const L = ev.target.closest('[data-lang]'); if (L) { UI.lang = L.dataset.lang; saveUI(); render(); return; }
+  const L = ev.target.closest('[data-lang]'); if (L) { UI.lang = L.dataset.lang; saveUI(); render(); if (UI.push === 'on') swReg().then((r) => r && r.pushManager.getSubscription()).then((sub) => sub && savePush(sub)); return; }
   const b = ev.target.closest('[data-act]'); if (!b || b.disabled || b.tagName === 'SELECT') return; const a = b.dataset.act, id = b.dataset.id;
   if (a === 'close') { closeModal(); return; }
   if (OPEN[a]) { OPEN[a](b); return; }
@@ -663,6 +705,11 @@ document.addEventListener('click', async (ev) => {
   if (a === 'onbBack') { ONB.step = 1; render(); return; }
   if (a === 'cancelReq') { clearInterval(pollTimer); await sb.rpc('cancel_pending'); try { localStorage.removeItem(JOIN_KEY); } catch (e) { } enter(); return; }
   if (a === 'cantCome') { absSheet(id); return; }
+  if (a === 'skipEv') { await act(sb.rpc('request_absence', { eid: id, why: '' }), t('wontCome'), () => evSheet(id)); return; }
+  if (a === 'orig') { UI.orig[id] = !UI.orig[id]; const open = $('#ov').classList.contains('open'); render(); if (open && S.events.some((x) => x.id === id)) evSheet(id); return; }
+  if (a === 'pushOn') { await pushOn(); return; }
+  if (a === 'pushOff') { await pushOff(); return; }
+  if (a === 'pushLater') { try { localStorage.setItem('leotrack.pushAsk', '1'); } catch (_) { } render(); return; }
   if (a === 'absCancel') { const ev_ = (S.abs.find((x) => x.id === id) || {}).ev; await act(sb.from('absences').delete().eq('id', id), t('deleted'), () => ev_ && evSheet(ev_)); return; }
   if (a === 'absOk' || a === 'absNo') { const rep = ($('#rep-' + id) || {}).value || ''; await act(sb.rpc('review_absence', { aid: id, accept: a === 'absOk', answer: rep }), t(a === 'absOk' ? 'absAccepted' : 'absRejected')); return; }
   if (a === 'promote') { await act(sb.from('members').update({ role: 'member' }).eq('id', id), t('promoted')); return; }
@@ -693,7 +740,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'delEv') { closeModal(); await act(sb.from('events').delete().eq('id', id), t('deleted')); return; }
   if (a === 'delMem') { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = t('sure'); return; } closeModal(); await act(sb.from('members').delete().eq('id', id), t('deleted')); return; }
   if (a === 'remind') { const k = TRIS.includes(UI.duesT) ? UI.duesT : curT(); copyText(t('remText', { m: triLbl(k), f: money(LATE()), names: S.members.map((m) => [m, dueInfo(m, k)]).filter(([, d]) => d.st === 'due').map(([m, d]) => `${m.name} (${money(d.amt)})`).join(', ') }), t('remCopied')); return; }
-  if (a === 'report') { const e = S.events.find((x) => x.id === id), p = S.members.filter((m) => e.att[m.id] === 'p'); copyText(`${e.title} — ${fd(e.date, { day: 'numeric', month: 'long', year: 'numeric' })}, ${e.time}${e.place ? ', ' + e.place : ''}\n${p.length} ${t('volunteers')}: ${p.map((m) => m.name).join(', ')}`, t('repCopied')); return; }
+  if (a === 'report') { const e = S.events.find((x) => x.id === id), p = S.members.filter((m) => e.att[m.id] === 'p'); copyText(`${T_(e, 'title')} — ${fd(e.date, { day: 'numeric', month: 'long', year: 'numeric' })}, ${e.time}${e.place ? ', ' + e.place : ''}\n${p.length} ${t('volunteers')}: ${p.map((m) => m.name).join(', ')}`, t('repCopied')); return; }
 });
 $('#undo').addEventListener('click', () => { const f = undoFn; undoFn = null; $('#toast').classList.remove('open'); if (f) f(); });
 $('#ov').addEventListener('click', (e) => { if (e.target.id === 'ov') closeModal(); });
@@ -707,6 +754,7 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.name === 'role' && $('#fOnb2')) { ONB.role = el.value; ONB.com = ''; render(); return; }
   if (el.id === 'c_com') { ONB.com = el.value; return; }
+  if (el.name === 'vk' && $('#f_ptl')) { $('#f_ptl').hidden = el.value !== 'perso'; }
   if (el.id === 'f_w' && $('#f_nl')) { const o = !el.value; $('#f_nl').hidden = !o; $('#f_n').required = o; }
   if (el.dataset.actSel === 'role') { await act(sb.from('members').update({ role: el.value }).eq('id', el.dataset.id), t('saved')); return; }
   if (el.dataset.actSel === 'mcom') { await act(sb.rpc('move_member', { mid: el.dataset.id, cid: el.value || null }), t('saved')); return; }
@@ -746,15 +794,15 @@ document.addEventListener('submit', async (e) => {
     if (f.id === 'fCheck') { await doCheckin(f.dataset.ev, v('ck')); if (btn) btn.disabled = false; return; }
     let p = null, msg = t('saved');
     const club_id = S && S.club.id;
-    if (f.id === 'fEv') p = sb.from('events').insert({ club_id, title: v('f_t'), date: v('f_d'), time: v('f_h') || '10:00', place: v('f_p') || '', type: v('f_y'), commission_id: v('f_c') || null });
-    if (f.id === 'fAnn') p = sb.from('announcements').insert({ club_id, title: v('f_t'), body: v('f_b') || '', pinned: $('#f_pin').checked });
+    if (f.id === 'fEv') { const tr_ = await makeTr({ title: v('f_t') }).catch(() => null); p = sb.from('events').insert({ club_id, title: v('f_t'), date: v('f_d'), time: v('f_h') || '10:00', place: v('f_p') || '', type: v('f_y'), commission_id: v('f_c') || null, mandatory: v('f_m') !== '0', tr: tr_ }); }
+    if (f.id === 'fAnn') { const tr_ = await makeTr({ title: v('f_t'), body: v('f_b') || '' }).catch(() => null); p = sb.from('announcements').insert({ club_id, title: v('f_t'), body: v('f_b') || '', pinned: $('#f_pin').checked, tr: tr_ }); }
     if (f.id === 'fTask') p = sb.from('tasks').insert({ club_id, title: v('f_t'), commission_id: v('f_c') || null, assignee_id: v('f_w') || null, due: v('f_d') });
     if (f.id === 'fTx') { const n = Math.abs(parseFloat(v('f_a')) || 0); p = sb.from('transactions').insert({ club_id, label: v('f_t'), amount: v('f_k') === 'in' ? n : -n, category: v('f_c'), date: v('f_d') }); }
     if (f.id === 'fMem') p = sb.from('members').insert({ club_id, name: v('f_t').trim(), email: normEmail(v('f_e')), role: v('f_r'), commission_id: v('f_c') || null });
-    if (f.id === 'fSell') { const sz = (f.querySelector('input[name=sz]:checked') || {}).value || 'M'; p = sb.from('vest_sales').insert({ club_id, date: v('f_d'), member_id: v('f_w') || null, buyer_name: v('f_w') ? '' : v('f_n') || '', size: sz, qty: Math.max(1, parseInt(v('f_q')) || 1), paid: $('#f_pd').checked }); }
+    if (f.id === 'fSell') { const sz = (f.querySelector('input[name=sz]:checked') || {}).value || 'M', vk = (f.querySelector('input[name=vk]:checked') || {}).value || 'standard'; p = sb.from('vest_sales').insert({ club_id, date: v('f_d'), member_id: v('f_w') || null, buyer_name: v('f_w') ? '' : v('f_n') || '', size: sz, kind: vk, unit_price: vk === 'perso' ? S.vest.pricePerso : S.vest.price, perso_text: vk === 'perso' ? (v('f_pt') || '').trim() : '', qty: Math.max(1, parseInt(v('f_q')) || 1), paid: $('#f_pd').checked }); }
     if (f.id === 'fStock') p = sb.rpc('add_vest_stock', { n: Math.max(1, parseInt(v('f_q')) || 0) });
     if (f.id === 'fRole') { const mm = mem(f.dataset.id), nc = v('f_c') || null; const r1 = await sb.from('members').update({ role: v('f_r'), name: v('f_n').trim() }).eq('id', f.dataset.id); if (r1.error) throw r1.error; p = (nc !== (mm.com || null)) ? sb.rpc('move_member', { mid: f.dataset.id, cid: nc }) : Promise.resolve({}); }
-    if (f.id === 'fSettings') { const upd = { fee: Number(v('s_fee')) || 0, late_fee: Number(v('s_late')) || 0, vest_price: Number(v('s_vp')) || 0 }; if (v('s_name')) upd.name = v('s_name').trim(); p = sb.from('clubs').update(upd).eq('id', club_id); }
+    if (f.id === 'fSettings') { const upd = { fee: Number(v('s_fee')) || 0, late_fee: Number(v('s_late')) || 0, vest_price: Number(v('s_vp')) || 0, vest_price_perso: Number(v('s_vpp')) || 0 }; if (v('s_name')) upd.name = v('s_name').trim(); p = sb.from('clubs').update(upd).eq('id', club_id); }
     if (p) { const ok = await act(p, msg); if (ok && f.id !== 'fSettings') closeModal(); }
   } catch (err) { toast(t('error') + ' — ' + errMsg(err)); }
   if (btn) btn.disabled = false;

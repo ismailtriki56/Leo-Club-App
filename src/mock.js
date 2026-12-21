@@ -1,6 +1,6 @@
 // Demo backend: an in-memory stand-in for Supabase with fictional club data.
 // Used only by the demo build (VITE_DEMO=1); the real app never loads it.
-const KEY = 'leotrack.demo.v4';
+const KEY = 'leotrack.demo.v5';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
 const pad = (n) => String(n).padStart(2, '0');
 const ds = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -9,7 +9,7 @@ const leoMonths = () => { const d = new Date(); const y = d.getMonth() >= 6 ? d.
 
 function seed() {
   let s = 11; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
-  const club = { id: uid(), name: 'Leo Club Démo', fee: 20, late_fee: 5, vest_price: 15, vest_stock: 40, join_code: 'DEMO24' };
+  const club = { id: uid(), name: 'Leo Club Démo', fee: 20, late_fee: 5, vest_price: 25, vest_price_perso: 30, vest_stock: 40, join_code: 'DEMO24' };
   const coms = [['social', 'Œuvres sociales', 'Social work', 'الأعمال الاجتماعية', '#ff6f9c', 'heart'], ['rh', 'Ressources humaines', 'Human resources', 'الموارد البشرية', '#7ad7ff', 'users'], ['fin', 'Finance et sponsoring', 'Finance & sponsoring', 'المالية والرعاية', '#ffc21a', 'coin'], ['media', 'Média', 'Media', 'الإعلام', '#b89cff', 'cam']]
     .map(([key, fr, en, ar, color, icon], i) => ({ id: uid(), club_id: club.id, key, name_fr: fr, name_en: en, name_ar: ar, color, icon, head_id: null, position: i + 1 }));
   const C = Object.fromEntries(coms.map((c) => [c.key, c]));
@@ -25,7 +25,12 @@ function seed() {
   const rel = members.map((_, i) => [0.95, 0.9, 0.92, 0.86, 0.88, 0.7, 0.5, 0.75, 0.84, 0.55, 0.8, 0.62, 0.9, 0.72, 0.6, 0.45][i]);
   const evDefs = [[-75, '17:00', 'meeting', 'rh', 'Réunion de rentrée', 'Local du club'], [-60, '09:00', 'service', 'social', 'Nettoyage de plage', 'Plage de Raoued'], [-46, '10:00', 'fund', 'fin', 'Vente de gâteaux', 'Centre-ville'], [-32, '09:30', 'service', 'social', 'Collecte de sang', 'Centre de transfusion'], [-18, '17:00', 'meeting', 'rh', 'Réunion mensuelle', 'Local du club'], [-6, '10:00', 'service', 'social', 'Collecte de vêtements', 'Local du club'],
     [0, '18:00', 'meeting', 'rh', 'Réunion de bureau', 'Local du club'], [6, '10:00', 'service', 'social', 'Visite au foyer pour enfants', 'Ariana'], [20, '17:00', 'meeting', 'rh', 'Réunion mensuelle', 'Local du club'], [34, '19:00', 'fund', 'media', 'Soirée de gala', 'Hôtel partenaire']];
-  const events = evDefs.map(([d, time, type, ck, title, place]) => ({ id: uid(), club_id: club.id, title, date: addDays(d), time, place, type, commission_id: C[ck].id, secret: uid() }));
+  const TRE = {
+    'Réunion de rentrée': ['Back-to-school meeting', 'اجتماع العودة'], 'Nettoyage de plage': ['Beach clean-up', 'تنظيف الشاطئ'], 'Vente de gâteaux': ['Cake sale', 'بيع الحلويات'],
+    'Collecte de sang': ['Blood drive', 'حملة التبرع بالدم'], 'Réunion mensuelle': ['Monthly meeting', 'الاجتماع الشهري'], 'Réunion de bureau': ['Board meeting', 'اجتماع المكتب'],
+    'Visite au foyer pour enfants': ['Visit to the children\u2019s home', 'زيارة دار الأطفال'], 'Soirée de gala': ['Gala evening', 'سهرة الحفل'] };
+  const OPT = ['Nettoyage de plage', 'Vente de gâteaux', 'Soirée de gala'];
+  const events = evDefs.map(([d, time, type, ck, title, place]) => ({ id: uid(), club_id: club.id, title, date: addDays(d), time, place, type, commission_id: C[ck].id, secret: uid(), mandatory: !OPT.includes(title), tr: TRE[title] ? { src: 'fr', en: { title: TRE[title][0] }, ar: { title: TRE[title][1] } } : null }));
   const attendance = [];
   events.filter((e) => e.date < addDays(0)).forEach((e) => members.forEach((m, i) => { const r = rnd(); attendance.push({ event_id: e.id, member_id: m.id, club_id: club.id, status: r < rel[i] ? 'p' : r < rel[i] + 0.12 ? 'e' : 'a' }); }));
   // trimester dues: Sep–Nov, Dec–Feb, Mar–May, Jun–Aug; 20 DT + 5 DT per month late
@@ -37,13 +42,16 @@ function seed() {
     .map(([d, amount, category, label]) => ({ id: uid(), club_id: club.id, date: addDays(d), amount, category, label }));
   const sales = [];
   [[-70, 4, 'M'], [-70, 5, 'S'], [-70, 6, 'L'], [-66, 9, 'L'], [-66, 8, 'S'], [-60, -1, 'XL', 2, 'Lions Club parrain'], [-60, 10, 'M'], [-46, 11, 'M', 1, '', false], [-46, 12, 'S'], [-46, -1, 'L', 3, 'Interact Club'], [-32, 13, 'M'], [-32, 14, 'S'], [-18, -1, 'M', 2, 'Club voisin', false], [-5, 3, 'S', 1, '', false]]
-    .forEach(([d, mi, size, qty = 1, name = '', paid = true]) => sales.push({ id: uid(), club_id: club.id, date: addDays(d), member_id: mi >= 0 ? members[mi].id : null, buyer_name: name, size, qty, paid }));
+    .forEach(([d, mi, size, qty = 1, name = '', paid = true], i) => { const perso = [1, 4, 10].includes(i); sales.push({ id: uid(), club_id: club.id, date: addDays(d), member_id: mi >= 0 ? members[mi].id : null, buyer_name: name, size, qty, paid, kind: perso ? 'perso' : 'standard', unit_price: perso ? 30 : 25, perso_text: perso ? ['Lina', 'Lions Raoued', 'Omar'][[1, 4, 10].indexOf(i)] : '' }); });
   const T = (ck, mi, d, title, done = false) => ({ id: uid(), club_id: club.id, commission_id: C[ck].id, assignee_id: members[mi].id, title, due: addDays(d), done });
   const tasks = [T('social', 4, 4, 'Préparer les cartons de dons'), T('social', 5, 5, 'Réserver le transport pour la visite'), T('social', 6, -2, 'Trier les vêtements collectés'), T('social', 7, -8, 'Confirmer la date avec le foyer', true),
     T('rh', 8, 3, 'Accueillir les nouveaux membres'), T('rh', 9, 10, 'Sondage de satisfaction'), T('fin', 10, 7, 'Contacter 3 sponsors'), T('fin', 11, 25, 'Billets de la soirée de gala'),
     T('media', 12, -1, 'Publier l’affiche sur Instagram'), T('media', 13, 2, 'Vidéo de la collecte'), T('media', 13, -30, 'Photos de la collecte de sang', true)];
-  const ann = [{ id: uid(), club_id: club.id, title: 'Visite au foyer pour enfants', body: 'Rendez-vous au local à 9h30. Apportez vos gilets jaunes !', pinned: true, date: addDays(-1) },
-    { id: uid(), club_id: club.id, title: 'Cotisation du mois', body: 'Merci de régler la cotisation auprès de la trésorière avant la fin du mois.', pinned: false, date: addDays(-4) },
+  const ann = [{ id: uid(), club_id: club.id, title: 'Visite au foyer pour enfants', body: 'Rendez-vous au local à 9h30. Apportez vos gilets jaunes !', pinned: true, date: addDays(-1),
+      tr: { src: 'fr', en: { title: 'Visit to the children\u2019s home', body: 'Meet at the club room at 9:30. Bring your yellow vests!' }, ar: { title: 'زيارة دار الأطفال', body: 'الموعد في مقر النادي على الساعة 9:30. أحضروا ستراتكم الصفراء!' } } },
+    { id: uid(), club_id: club.id, title: 'Ghodwa famma réunion', body: 'Ya jme3a, ghodwa famma réunion fil local m3a 18h. Lezem tjiw lkol, barcha 7ajet bech nahkiw 3lihom.', pinned: false, date: addDays(-2), tr: { src: 'tn' } },
+    { id: uid(), club_id: club.id, title: 'Cotisation du trimestre', body: 'Merci de régler la cotisation auprès de la trésorière avant la fin du mois.', pinned: false, date: addDays(-4),
+      tr: { src: 'fr', en: { title: 'Trimester dues', body: 'Please pay your dues to the treasurer before the end of the month.' }, ar: { title: 'اشتراك الثلاثية', body: 'يرجى دفع الاشتراك لأمينة المال قبل نهاية الشهر.' } } },
     { id: uid(), club_id: club.id, title: 'Bravo pour la collecte de sang !', body: 'Merci à tous les bénévoles présents.', pinned: false, date: addDays(-30) }];
   const up = events.find((e) => e.date > addDays(0));
   const absences = up ? [{ id: uid(), club_id: club.id, event_id: up.id, member_id: members[6].id, reason: 'J’ai un examen à la faculté ce jour-là.', status: 'pending', reply: '', created_at: new Date().toISOString() }] : [];
@@ -145,9 +153,11 @@ const RPC = {
   add_vest_stock: ({ n }) => { if (!has('president', 'treasurer')) return err('Not allowed'); DB.clubs[0].vest_stock += n; save(); return ok(null); },
   move_member: ({ mid, cid }) => { const m = DB.members.find((x) => x.id === mid); if (!m) return err('Unknown member'); m.commission_id = cid; DB.commissions.forEach((c) => { if (c.head_id === mid && c.id !== cid) c.head_id = null; }); save(); return ok(null); },
   choose_commission: ({ cid }) => { const m = meRow(); if (m.commission_id) return err('Already in a commission'); m.commission_id = cid; save(); return ok(null); },
-  request_absence: ({ eid, why }) => { if (!why || why.trim().length < 5) return err('REASON_REQUIRED'); const ev = DB.events.find((e) => e.id === eid); const i = DB.absences.findIndex((a) => a.event_id === eid && a.member_id === me); const row = { id: i >= 0 ? DB.absences[i].id : uid(), club_id: ev.club_id, event_id: eid, member_id: me, reason: why.trim(), status: 'pending', reply: '', created_at: new Date().toISOString() }; if (i >= 0) { if (DB.absences[i].status !== 'pending') return ok(null); DB.absences[i] = row; } else DB.absences.push(row); save(); return ok(null); },
+  request_absence: ({ eid, why }) => { const ev = DB.events.find((e) => e.id === eid); if (ev && ev.mandatory === false) { DB.absences = DB.absences.filter((a) => !(a.event_id === eid && a.member_id === me)); DB.absences.push({ id: uid(), club_id: ev.club_id, event_id: eid, member_id: me, reason: (why || '').trim(), status: 'accepted', reply: '', created_at: new Date().toISOString() }); save(); return ok(null); } if (!why || why.trim().length < 5) return err('REASON_REQUIRED'); const i = DB.absences.findIndex((a) => a.event_id === eid && a.member_id === me); const row = { id: i >= 0 ? DB.absences[i].id : uid(), club_id: ev.club_id, event_id: eid, member_id: me, reason: why.trim(), status: 'pending', reply: '', created_at: new Date().toISOString() }; if (i >= 0) { if (DB.absences[i].status !== 'pending') return ok(null); DB.absences[i] = row; } else DB.absences.push(row); save(); return ok(null); },
   review_absence: ({ aid, accept, answer }) => { if (!isHR()) return err('Not allowed'); const a = DB.absences.find((x) => x.id === aid); if (!a) return err('Unknown request'); a.status = accept ? 'accepted' : 'rejected'; a.reply = answer || ''; const i = DB.attendance.findIndex((x) => x.event_id === a.event_id && x.member_id === a.member_id); const row = { event_id: a.event_id, member_id: a.member_id, club_id: a.club_id, status: accept ? 'e' : 'a' }; if (i >= 0) DB.attendance[i] = row; else DB.attendance.push(row); save(); return ok(null); },
   set_member_dues: ({ mid, joined, amount }) => { if (!has('president', 'treasurer', 'treasurer_deputy')) return err('NOT_ALLOWED'); const x = DB.members.find((r) => r.id === mid); if (!x) return err('NOT_FOUND'); x.joined_on = joined; x.dues_amount = amount; save(); return ok(null); },
+  save_push_sub: () => ok(null),
+  remove_push_sub: () => ok(null),
   my_pending_club: () => ok(null), cancel_pending: () => ok(null),
   club_lookup: () => err('Demo'), join_or_create_club: () => err('Demo')
 };
