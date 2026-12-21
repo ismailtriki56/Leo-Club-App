@@ -1,6 +1,6 @@
 // Demo backend: an in-memory stand-in for Supabase with fictional club data.
 // Used only by the demo build (VITE_DEMO=1); the real app never loads it.
-const KEY = 'leotrack.demo.v2';
+const KEY = 'leotrack.demo.v3';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
 const pad = (n) => String(n).padStart(2, '0');
 const ds = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -42,11 +42,13 @@ function seed() {
   const ann = [{ id: uid(), club_id: club.id, title: 'Visite au foyer pour enfants', body: 'Rendez-vous au local à 9h30. Apportez vos gilets jaunes !', pinned: true, date: addDays(-1) },
     { id: uid(), club_id: club.id, title: 'Cotisation du mois', body: 'Merci de régler la cotisation auprès de la trésorière avant la fin du mois.', pinned: false, date: addDays(-4) },
     { id: uid(), club_id: club.id, title: 'Bravo pour la collecte de sang !', body: 'Merci à tous les bénévoles présents.', pinned: false, date: addDays(-30) }];
-  return { clubs: [club], commissions: coms, members, events, attendance, dues, transactions: tx, vest_sales: sales, tasks, announcements: ann };
+  const up = events.find((e) => e.date > addDays(0));
+  const absences = up ? [{ id: uid(), club_id: club.id, event_id: up.id, member_id: members[6].id, reason: 'J’ai un examen à la faculté ce jour-là.', status: 'pending', reply: '', created_at: new Date().toISOString() }] : [];
+  return { clubs: [club], commissions: coms, members, events, attendance, dues, transactions: tx, vest_sales: sales, tasks, announcements: ann, absences };
 }
 
 let DB = null;
-const load = () => { try { DB = JSON.parse(localStorage.getItem(KEY)); } catch (e) { } if (!DB || !DB.clubs) DB = seed(); };
+const load = () => { try { DB = JSON.parse(localStorage.getItem(KEY)); } catch (e) { } if (!DB || !DB.clubs || !DB.absences) DB = seed(); };
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { } };
 export function resetDemo() { DB = seed(); save(); }
 load();
@@ -54,6 +56,7 @@ load();
 let me = null; const listeners = [];
 const meRow = () => DB.members.find((m) => m.id === me);
 const isHeadM = () => DB.commissions.some((c) => c.head_id === me);
+const isHR = () => { const m = meRow(); return !!m && (m.is_admin || ['president', 'hr_deputy'].includes(m.role) || DB.commissions.some((c) => c.key === 'rh' && c.head_id === me)); };
 const BUREAU = ['president', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'];
 const has = (...r) => { const m = meRow(); return !!m && (m.is_admin || r.includes(m.role) || (BUREAU.includes(m.role) || isHeadM()) && r.some((x) => BUREAU.includes(x) || x === 'officer')); };
 const today = () => addDays(0);
@@ -64,6 +67,9 @@ function visible(table, rows) {
   const m = meRow(); if (!m) return [];
   if (table === 'attendance' && !has('president', 'vp', 'secretary', 'hr_deputy', 'officer')) return rows.filter((r) => r.member_id === m.id);
   if (table === 'dues' && !has('president', 'treasurer', 'treasurer_deputy')) return rows.filter((r) => r.member_id === m.id);
+  const bureau = m.is_admin || BUREAU.includes(m.role) || isHeadM();
+  if (table === 'tasks' && !bureau) return rows.filter((r) => !r.commission_id || r.commission_id === m.commission_id || r.assignee_id === m.id);
+  if (table === 'absences' && !isHR()) return rows.filter((r) => r.member_id === m.id);
   if (table === 'transactions' && !has('president', 'treasurer', 'treasurer_deputy')) return [];
   if (table === 'vest_sales' && !has('president', 'treasurer', 'treasurer_deputy')) return rows.filter((r) => r.member_id === m.id);
   return rows;
@@ -135,6 +141,8 @@ const RPC = {
   add_vest_stock: ({ n }) => { if (!has('president', 'treasurer')) return err('Not allowed'); DB.clubs[0].vest_stock += n; save(); return ok(null); },
   move_member: ({ mid, cid }) => { const m = DB.members.find((x) => x.id === mid); if (!m) return err('Unknown member'); m.commission_id = cid; DB.commissions.forEach((c) => { if (c.head_id === mid && c.id !== cid) c.head_id = null; }); save(); return ok(null); },
   choose_commission: ({ cid }) => { const m = meRow(); if (m.commission_id) return err('Already in a commission'); m.commission_id = cid; save(); return ok(null); },
+  request_absence: ({ eid, why }) => { if (!why || why.trim().length < 5) return err('REASON_REQUIRED'); const ev = DB.events.find((e) => e.id === eid); const i = DB.absences.findIndex((a) => a.event_id === eid && a.member_id === me); const row = { id: i >= 0 ? DB.absences[i].id : uid(), club_id: ev.club_id, event_id: eid, member_id: me, reason: why.trim(), status: 'pending', reply: '', created_at: new Date().toISOString() }; if (i >= 0) { if (DB.absences[i].status !== 'pending') return ok(null); DB.absences[i] = row; } else DB.absences.push(row); save(); return ok(null); },
+  review_absence: ({ aid, accept, answer }) => { if (!isHR()) return err('Not allowed'); const a = DB.absences.find((x) => x.id === aid); if (!a) return err('Unknown request'); a.status = accept ? 'accepted' : 'rejected'; a.reply = answer || ''; const i = DB.attendance.findIndex((x) => x.event_id === a.event_id && x.member_id === a.member_id); const row = { event_id: a.event_id, member_id: a.member_id, club_id: a.club_id, status: accept ? 'e' : 'a' }; if (i >= 0) DB.attendance[i] = row; else DB.attendance.push(row); save(); return ok(null); },
   my_pending_club: () => ok(null), cancel_pending: () => ok(null),
   club_lookup: () => err('Demo'), join_or_create_club: () => err('Demo')
 };

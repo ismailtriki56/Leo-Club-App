@@ -638,3 +638,10 @@ grant execute on function is_admin() to authenticated;
 -- has_role(<any bureau role>) is true for the whole bureau, so every bureau member has the same rights.
 -- is_president(): only the president or the app admin can change the president.
 -- (Full definitions were applied with the migrations fix_relogin_recruit_officers and equal_bureau_rights.)
+
+-- ============ PRIVATE COMMISSION TASKS + ABSENCE EXCUSES (Dec 2026) ============
+-- tasks: members/recruits see their own commission's tasks (+ tasks assigned to them); the bureau sees all.
+-- absences: a member explains why they can't attend; HR (HR officer, HR deputy; president/admin as backup)
+-- accepts (attendance = excused) or declines (attendance = absent) with an optional reply.
+-- Applied with the migration private_tasks_and_absence_excuses: my_commission(), is_hr_reviewer(),
+-- table absences + RLS, request_absence(eid, why), review_absence(aid, accept, answer), realtime on absences.

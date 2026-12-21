@@ -81,6 +81,10 @@ const isHead = () => !!(S && S.coms.some((c) => c.head === ME.id));
 const BUREAU_ROLES = ['president', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'];
 const inBureau = (m) => !!m && (m.is_admin || BUREAU_ROLES.includes(m.role) || !!(S && S.coms.some((c) => c.head === m.id)));
 const isPres = () => ME.is_admin || ME.role === 'president';
+// absence excuses are reviewed by Human Resources (HR officer, HR deputy) with the president / app admin as backup
+const isHR = () => isPres() || ME.role === 'hr_deputy' || !!(S && S.coms.some((c) => c.key === 'rh' && c.head === ME.id));
+const myAbs = (eid) => S.abs.find((a) => a.ev === eid && a.who === ME.id);
+const absToReview = () => (isHR() ? S.abs.filter((a) => a.status === 'pending') : []);
 const role = () => (isPres() ? 'president' : inBureau(ME) ? 'bureau' : ME.role);
 const can = (a) => PERM[role()].includes(a);
 const sees = (v) => v === 'me' || ACCESS[role()].includes(v);
@@ -112,14 +116,14 @@ function toast(msg, undo) { $('#toastMsg').textContent = msg; const u = $('#undo
 function copyText(txt, msg) { const fb = () => modal(`<div class="f"><textarea rows="6" readonly>${esc(txt)}</textarea></div><div class="acts"><button class="btn" data-act="close" type="button">${esc(t('close'))}</button></div>`); try { navigator.clipboard.writeText(txt).then(() => toast(msg), fb); } catch (e) { fb(); } }
 function modal(h) { $('#sheet').innerHTML = h; $('#ov').classList.add('open'); const f = $('#sheet').querySelector('input:not([type=radio]),select,textarea,button'); f && f.focus(); }
 function closeModal() { $('#ov').classList.remove('open'); clearInterval(qrTimer); stopScan(); }
-const ERRMAP = [['EMAIL_IN_CLUB', 'emailInClub'], ['members_one_per_role', 'roleTaken'], ['ROLE_TAKEN', 'roleTaken'], ['HEAD_TAKEN', 'headTaken'], ['commissions_one_head', 'headTaken'], ['HEAD_NOT_IN_COMMISSION', 'headNotIn'], ['CLUB_NOT_FOUND', 'clubNotFound'], ['UNKNOWN_CODE', 'badClubCode'], ['Unknown club code', 'badClubCode'], ['ALREADY_IN_CLUB', 'alreadyIn'], ['Only the president', 'onlyPres'], ['cannot change your own role', 'ownRole']];
+const ERRMAP = [['REASON_REQUIRED', 'reasonReq'], ['EMAIL_IN_CLUB', 'emailInClub'], ['members_one_per_role', 'roleTaken'], ['ROLE_TAKEN', 'roleTaken'], ['HEAD_TAKEN', 'headTaken'], ['commissions_one_head', 'headTaken'], ['HEAD_NOT_IN_COMMISSION', 'headNotIn'], ['CLUB_NOT_FOUND', 'clubNotFound'], ['UNKNOWN_CODE', 'badClubCode'], ['Unknown club code', 'badClubCode'], ['ALREADY_IN_CLUB', 'alreadyIn'], ['Only the president', 'onlyPres'], ['cannot change your own role', 'ownRole']];
 const errMsg = (e) => { const m = e && e.message ? e.message : String(e); const hit = ERRMAP.find(([k]) => m.includes(k)); return hit ? t(hit[1]) : m; };
 
 /* ---------------- data ---------------- */
 async function q(p) { const { data, error } = await p; if (error) throw error; return data; }
 async function load() {
   const cid = ME.club_id;
-  const [club, coms, members, events, att, dues, tx, sales, tasks, ann, sum, rates] = await Promise.all([
+  const [club, coms, members, events, att, dues, tx, sales, tasks, ann, sum, rates, abs] = await Promise.all([
     q(sb.from('clubs').select('*').eq('id', cid).single()),
     q(sb.from('commissions').select('*').order('position')),
     q(sb.from('members').select('id,name,email,role,commission_id,user_id,status,is_admin').order('name')),
@@ -131,7 +135,8 @@ async function load() {
     q(sb.from('tasks').select('*')),
     q(sb.from('announcements').select('*').order('date', { ascending: false })),
     q(sb.rpc('attendance_summary')),
-    q(sb.rpc('commission_rates'))
+    q(sb.rpc('commission_rates')),
+    q(sb.from('absences').select('*').order('created_at', { ascending: false }))
   ]);
   const evs = events.map((e) => ({ id: e.id, date: e.date, time: e.time, type: e.type, com: e.commission_id, title: e.title, place: e.place, att: {} }));
   const byId = Object.fromEntries(evs.map((e) => [e.id, e]));
@@ -148,6 +153,7 @@ async function load() {
     dues: D,
     tx: tx.map((x) => ({ id: x.id, date: x.date, amount: Number(x.amount), cat: x.category, label: x.label, raw: x })),
     ann: ann.map((a) => ({ id: a.id, date: a.date, pin: a.pinned, title: a.title, body: a.body, raw: a })),
+    abs: abs.map((a) => ({ id: a.id, ev: a.event_id, who: a.member_id, reason: a.reason, status: a.status, reply: a.reply, at: a.created_at })),
     tasks: tasks.map((k) => ({ id: k.id, who: k.assignee_id, com: k.commission_id, due: k.due, done: k.done, text: k.title, raw: k })),
     vest: { price: Number(club.vest_price), stock: club.vest_stock, sales: sales.map((x) => ({ id: x.id, date: x.date, who: x.member_id, name: x.buyer_name, size: x.size, qty: x.qty, paid: x.paid, raw: x })) }
   };
@@ -162,17 +168,20 @@ function busyTyping() { const a = document.activeElement; return a && (a.tagName
 async function refresh() {
   if (phase !== 'app') return;
   if (busyTyping() || $('#ov').classList.contains('open')) { clearTimeout(liveTimer); liveTimer = setTimeout(refresh, 2500); return; }
-  const oldAnn = new Set(S.ann.map((a) => a.id)), oldReq = new Set(S.pending.map((p) => p.id)), oldEv = new Set(S.events.map((e) => e.id));
+  const oldAnn = new Set(S.ann.map((a) => a.id)), oldReq = new Set(S.pending.map((p) => p.id)), oldEv = new Set(S.events.map((e) => e.id)), oldAbs = new Map(S.abs.map((a) => [a.id, a.status]));
   try { await load(); render(); } catch (e) { return; }
   const na = S.ann.find((a) => !oldAnn.has(a.id)), ne = S.events.find((e) => !oldEv.has(e.id)), nr = can('members') && S.pending.find((p) => !oldReq.has(p.id));
-  if (nr) toast(t('newReq', { name: nr.name })); else if (na) toast(t('newAnn') + ' : ' + na.title); else if (ne) toast(t('newEv') + ' : ' + ne.title);
+  const nab = isHR() && S.abs.find((a) => a.status === 'pending' && !oldAbs.has(a.id) && a.who !== ME.id), rev = S.abs.find((a) => a.who === ME.id && oldAbs.get(a.id) === 'pending' && a.status !== 'pending');
+  if (rev) toast(t(rev.status === 'accepted' ? 'absAccepted' : 'absRejected') + (rev.reply ? ' — ' + rev.reply : ''));
+  else if (nab) toast(t('newAbs', { name: (mem(nab.who) || { name: '' }).name }));
+  else if (nr) toast(t('newReq', { name: nr.name })); else if (na) toast(t('newAnn') + ' : ' + na.title); else if (ne) toast(t('newEv') + ' : ' + ne.title);
 }
 function scheduleRefresh() { clearTimeout(liveTimer); liveTimer = setTimeout(refresh, 700); }
 function startLive() {
   if (live) sb.removeChannel(live);
   const cid = ME.club_id, f = `club_id=eq.${cid}`;
   live = sb.channel('club-' + cid);
-  ['events', 'attendance', 'dues', 'transactions', 'vest_sales', 'tasks', 'announcements', 'members', 'commissions'].forEach((table) => live.on('postgres_changes', { event: '*', schema: 'public', table, filter: f }, scheduleRefresh));
+  ['events', 'attendance', 'dues', 'transactions', 'vest_sales', 'tasks', 'announcements', 'members', 'commissions', 'absences'].forEach((table) => live.on('postgres_changes', { event: '*', schema: 'public', table, filter: f }, scheduleRefresh));
   live.on('postgres_changes', { event: '*', schema: 'public', table: 'clubs', filter: `id=eq.${cid}` }, scheduleRefresh);
   live.subscribe();
 }
@@ -250,6 +259,21 @@ function vPending() {
  <p style="color:var(--mut)">${esc(t('pendingB', { club: pendingClub || '…' }))}</p><div class="spin" style="margin:18px auto"></div>
  <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="cancelReq">${esc(t('cancelReq'))}</button><button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button></div></div></div>`;
 }
+function absCard() {
+  const list = absToReview(); if (!list.length) return '';
+  return `<section class="card" style="margin-top:14px;border-color:var(--pk)"><h2>${esc(t('absToReview'))}<span class="pill bad">${list.length}</span></h2><div class="list">${list.map((a) => { const m = mem(a.who), e = S.events.find((x) => x.id === a.ev); return `<div class="row" style="flex-direction:column;align-items:stretch;gap:8px"><div style="display:flex;gap:10px;align-items:center">${m ? av(m) : ''}<div class="grow"><b>${esc(m ? m.name : '?')}</b><small>${esc(e ? e.title + ' · ' + fd(e.date, { weekday: 'short', day: 'numeric', month: 'short' }) : '')}</small></div></div><p style="margin:0;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);white-space:pre-line">“${esc(a.reason)}”</p><input id="rep-${a.id}" maxlength="500" placeholder="${esc(t('absReplyPh'))}" style="font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:12px;padding:10px 12px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn gh" type="button" data-act="absNo" data-id="${a.id}" style="min-height:40px">${esc(t('absRefuse'))}</button><button class="btn" type="button" data-act="absOk" data-id="${a.id}" style="min-height:40px">${I.ok}${esc(t('absAccept'))}</button></div></div>`; }).join('')}</div></section>`;
+}
+function myAbsBlock(e) {
+  if (e.date < today()) return '';
+  const a = myAbs(e.id);
+  if (!a) return `<button class="btn gh" type="button" data-act="cantCome" data-id="${e.id}">${esc(t('cantCome'))}</button>`;
+  const cls = a.status === 'accepted' ? 'ok' : a.status === 'rejected' ? 'bad' : 'g';
+  return `<div class="row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px"><span class="pill ${cls}" style="align-self:flex-start">${esc(t(a.status === 'accepted' ? 'absAccepted' : a.status === 'rejected' ? 'absRejected' : 'absPending'))}</span><small style="color:var(--mut)">“${esc(a.reason)}”</small>${a.reply ? `<small><b>${esc(t('hrReply'))} :</b> ${esc(a.reply)}</small>` : ''}${a.status === 'pending' ? `<button class="btn gh" type="button" data-act="absCancel" data-id="${a.id}" style="min-height:38px;align-self:flex-start">${esc(t('absCancel'))}</button>` : ''}</div>`;
+}
+function absSheet(eid) {
+  const e = S.events.find((x) => x.id === eid); if (!e) return;
+  modal(`<h2>${esc(t('cantCome'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(e.title)} · ${esc(fd(e.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</p><form class="f" id="fAbs" data-ev="${eid}"><label for="abs_r">${esc(t('absReasonL'))}<textarea id="abs_r" rows="4" minlength="5" maxlength="500" required placeholder="${esc(t('absReasonPh'))}"></textarea></label><p class="note" style="margin:0">${esc(t('absHow'))}</p><div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('cancel'))}</button><button class="btn" type="submit">${esc(t('send'))}</button></div></form>`);
+}
 function inviteURL() { return `${location.origin}${location.pathname}#join/${S.club.join_code}`; }
 function inviteCard() {
   return `<section class="card" style="margin-top:14px"><h2>${esc(t('inviteT'))}<span class="pill g" style="letter-spacing:.15em">${esc(S.club.join_code || '')}</span></h2><p style="margin:-6px 0 12px;color:var(--mut);font-size:14px">${esc(t('inviteB'))}</p>
@@ -282,7 +306,7 @@ function vHome() {
   else tiles.push(tile(icoBox('events'), upEv().length, t('upcoming')));
   const pick = !ME.com && ['member', 'recruit'].includes(role()) ? `<section class="card" style="margin-top:14px;border-color:var(--g)"><h2>${esc(t('chooseCom'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(t('chooseComB'))}</p><div class="g4">${S.coms.map((c) => `<button class="card comcard" type="button" data-act="pickCom" data-id="${c.id}" style="align-items:center;text-align:center">${comIco(c, 56)}<b>${esc(tr(c.name))}</b><small style="color:var(--mut)">${comMembers(c.id).length} ${esc(t('members').toLowerCase())}</small></button>`).join('')}</div></section>` : '';
   const req = can('members') && S.pending.length ? `<a href="#stats" class="card" style="display:flex;align-items:center;gap:14px;margin-top:14px;text-decoration:none;color:inherit;border-color:var(--g)"><div class="ico">${I.users}</div><b style="flex:1">${esc(t('reqBanner', { n: S.pending.length }))}</b><span class="pill g">${esc(t('see'))}</span></a>` : '';
-  return hero + req + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
+  return hero + req + absCard() + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
  <div class="g3">
   <section class="card span2"><h2>${esc(t('trend'))}</h2>${doneEv().length ? `<div class="chart" data-chart="trend" style="height:190px"></div>` : empty('noData')}</section>
   ${mc ? comCard(mc) : `<section class="card"><h2>${esc(first(ME.name))}<span class="pill g">${st.rate ?? '–'}${st.rate != null ? '%' : ''}</span></h2><div style="display:flex;align-items:center;gap:18px">${ring(st.rate, 96, 11, '#ffc21a', `<b>${st.p}</b>`)}<div class="list" style="flex:1;gap:6px">${['p', 'e', 'a'].map((k) => `<div style="display:flex;justify-content:space-between;gap:8px"><span><i class="c${k}" style="display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px"></i>${esc(t(k))}</span><b class="num" style="font-size:16px">${st[k]}</b></div>`).join('')}</div></div></section>`}
@@ -331,6 +355,7 @@ function evSheet(id) {
  <div class="meta" style="margin-bottom:16px"><span>${I.cal}${esc(fd(e.date, { weekday: 'short', day: 'numeric', month: 'long' }))}</span><span>${I.clock}${esc(e.time)}</span>${e.place ? `<span>${I.pin}${esc(e.place)}</span>` : ''}</div>
  ${go ? (can('att') ? `<div class="list">${S.members.map((m) => { const s = e.att[m.id]; return `<div class="row" style="padding:7px 10px">${av(m)}<div class="grow"><b style="font-size:15px">${esc(m.name)}</b></div><div class="seg" role="group" aria-label="${esc(m.name)}">${['p', 'e', 'a'].map((k) => `<button type="button" data-v="${k}" aria-pressed="${s === k}" data-act="att" data-ev="${e.id}" data-m="${m.id}" title="${esc(t(k))}" aria-label="${esc(t(k))}" ${ed ? '' : 'disabled'}>${ic[k]}</button>`).join('')}</div></div>`; }).join('')}</div>
  <div class="leg">${['p', 'e', 'a'].map((k) => `<span><i class="c${k}"></i>${esc(t(k))}</span>`).join('')}</div>` : `<div class="row">${av(ME, 'g')}<div class="grow"><b>${esc(ME.name)}</b></div><span class="pill ${mine === 'p' ? 'g' : mine === 'a' ? 'bad' : ''}">${esc(mine ? t(mine) : '–')}</span></div>`) : `<p class="empty">${esc(t('notYet'))}</p>`}
+ ${myAbsBlock(e)}
  <div class="acts">${e.date === today() && can('att') ? `<button class="btn" type="button" data-act="qr" data-id="${e.id}">${esc(t('qr'))}</button>` : ''}${e.date === today() && mine !== 'p' ? `<button class="btn" type="button" data-act="scan" data-id="${e.id}">${I.scan}${esc(t('here'))}</button>` : ''}${go && can('att') ? `<button class="btn gh" type="button" data-act="report" data-id="${e.id}">${I.copy}${esc(t('copyRep'))}</button>` : ''}${can('events') ? `<button class="btn gh" type="button" data-act="delEv" data-id="${e.id}">${esc(t('del'))}</button>` : ''}<button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`);
 }
 
@@ -347,7 +372,7 @@ function vStats() {
  <section class="card span2"><h2>${esc(t('byEvent'))}</h2>${doneEv().length ? `<div class="chart" data-chart="events" style="height:230px"></div><div class="leg">${['p', 'e', 'a'].map((k) => `<span><i class="c${k}"></i>${esc(t(k))}</span>`).join('')}</div>` : empty('noData')}</section>
  <section class="card"><h2>${esc(t('coms'))}</h2>${S.coms.map((c) => { const r = S.rates[c.id], v = r && r.n ? Math.round((r.p / r.n) * 100) : 0; return `<div class="hb"><span style="display:flex;align-items:center;gap:8px"><span class="cdot" style="background:${esc(c.color)}"></span>${esc(tr(c.name).split(' ')[0])}</span><div class="t"><i style="width:${v}%;background:${esc(c.color)}"></i></div><b class="num" style="font-size:14px">${v}%</b></div>`; }).join('')}</section>
  </div>
- ${can('members') ? requestsCard() + inviteCard() + manageCard() : ''}
+ ${absCard()}${can('members') ? requestsCard() + inviteCard() + manageCard() : ''}
  <section class="card" style="margin-top:14px"><h2>${esc(t('members'))}<span class="pill">${S.members.length}</span></h2>
  <div style="position:relative;margin-bottom:12px"><span style="position:absolute;inset-inline-start:14px;top:13px;color:var(--mut)">${I.search.replace('<svg', '<svg width="20" height="20"')}</span><input id="q" type="search" value="${esc(UI.q)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('search'))}" style="width:100%;font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:999px;padding:12px 16px;padding-inline-start:44px;min-height:46px"></div>
  <div class="list">${list.map(({ m, s }) => { const c = com(m.com); return `<button class="row" type="button" data-act="mem" data-id="${m.id}"><span class="num" style="width:22px;color:var(--mut);font-size:14px">${all.findIndex((x) => x.m.id === m.id) + 1}</span>${av(m, s.rate >= 80 ? 'g' : '')}<div class="grow"><b>${esc(m.name)}</b><small>${c ? `<span class="cdot" style="background:${esc(c.color)};width:8px;height:8px;margin-inline-end:5px"></span>${esc(tr(c.name))}` : esc(roleLbl(m))}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div><b class="num" style="font-size:20px">${s.rate ?? '–'}${s.rate != null ? '%' : ''}</b></button>`; }).join('')}</div></section>`;
@@ -451,7 +476,7 @@ function vBoard() {
   const tab = UI.bTab;
   return ph('board') + `<div class="seg2">${['ann', 'tasks'].map((k) => `<button type="button" data-act="btab" data-k="${k}" aria-pressed="${tab === k}">${esc(t(k))}</button>`).join('')}</div>
  ${tab === 'ann' ? `<div class="g3">${anns.map((a) => `<article class="card">${a.pin ? `<span class="pill g" style="margin-bottom:10px">${esc(t('pinned'))}</span>` : ''}<h3 style="font-size:20px">${esc(a.title)}</h3><p style="margin:8px 0 12px;color:var(--mut);white-space:pre-line">${esc(a.body)}</p><div style="display:flex;justify-content:space-between;align-items:center"><small style="color:var(--mut)">${esc(fd(a.date))}</small>${can('board') ? `<button class="ib" type="button" data-act="delAnn" data-id="${a.id}" aria-label="${esc(t('del'))}">${I.x}</button>` : ''}</div></article>`).join('') || empty('noAnn')}</div>`
-      : `<section class="card"><div class="seg2">${['mine', 'open', 'all'].map((x) => `<button type="button" data-act="tf" data-f="${x}" aria-pressed="${f === x}">${esc(t(x))}</button>`).join('')}${S.coms.map((c) => `<button type="button" data-act="tf" data-f="${c.id}" aria-pressed="${f === c.id}" title="${esc(tr(c.name))}" aria-label="${esc(tr(c.name))}" style="${f === c.id ? `background:${esc(c.color)}` : `color:${esc(c.color)}`}">${I[c.icon] || I.coms}</button>`).join('')}</div><div class="list">${ks.map(taskRow).join('') || empty('noTasks')}</div></section>`}`;
+      : `<section class="card"><div class="seg2">${['mine', 'open', 'all'].map((x) => `<button type="button" data-act="tf" data-f="${x}" aria-pressed="${f === x}">${esc(t(x))}</button>`).join('')}${S.coms.filter((c) => inBureau(ME) || c.id === ME.com).map((c) => `<button type="button" data-act="tf" data-f="${c.id}" aria-pressed="${f === c.id}" title="${esc(tr(c.name))}" aria-label="${esc(tr(c.name))}" style="${f === c.id ? `background:${esc(c.color)}` : `color:${esc(c.color)}`}">${I[c.icon] || I.coms}</button>`).join('')}</div><div class="list">${ks.map(taskRow).join('') || empty('noTasks')}</div></section>`}`;
 }
 
 /* ---------------- charts ---------------- */
@@ -559,7 +584,7 @@ function render() {
   }
   $('#clubName').textContent = S.club.name + (DEMO ? ' · ' + t('demoTag') : '');
   $('#meBtn').hidden = false; $('#meBtn').innerHTML = `<span class="av g" style="width:40px;height:40px">${esc(ini(ME.name))}</span>`; $('#meBtn').setAttribute('aria-label', t('me'));
-  const nReq = can('members') ? S.pending.length : 0;
+  const nReq = (can('members') ? S.pending.length : 0) + absToReview().length;
   $('#tabs').hidden = false; $('#tabs').innerHTML = ACCESS[role()].map((v) => `<a href="#${v}" aria-label="${esc(t(v))}${v === 'stats' && nReq ? ' (' + nReq + ')' : ''}" title="${esc(t(v))}" ${v === UI.view ? 'aria-current="page"' : ''} style="position:relative">${I[v]}<span>${esc(t(v))}</span>${v === 'stats' && nReq ? `<i class="nbadge">${nReq}</i>` : ''}</a>`).join('');
   $('#main').innerHTML = { home: vHome, events: vEvents, coms: vComs, stats: vStats, dues: vDues, vests: vVests, budget: vBudget, board: vBoard, me: vMe }[UI.view]();
   const fb = fabFor(UI.view); if (fb) { fab.hidden = false; fab.dataset.act = fb; fab.innerHTML = fb === 'sell' ? I.vests : I.plus; fab.setAttribute('aria-label', t(fb === 'addPick' ? 'add' : fb)); } else fab.hidden = true;
@@ -607,6 +632,9 @@ document.addEventListener('click', async (ev) => {
   if (a === 'demoReset') { resetDemo(); render(); toast(t('resetDone')); return; }
   if (a === 'onbBack') { ONB.step = 1; render(); return; }
   if (a === 'cancelReq') { clearInterval(pollTimer); await sb.rpc('cancel_pending'); try { localStorage.removeItem(JOIN_KEY); } catch (e) { } enter(); return; }
+  if (a === 'cantCome') { absSheet(id); return; }
+  if (a === 'absCancel') { const ev_ = (S.abs.find((x) => x.id === id) || {}).ev; await act(sb.from('absences').delete().eq('id', id), t('deleted'), () => ev_ && evSheet(ev_)); return; }
+  if (a === 'absOk' || a === 'absNo') { const rep = ($('#rep-' + id) || {}).value || ''; await act(sb.rpc('review_absence', { aid: id, accept: a === 'absOk', answer: rep }), t(a === 'absOk' ? 'absAccepted' : 'absRejected')); return; }
   if (a === 'promote') { await act(sb.from('members').update({ role: 'member' }).eq('id', id), t('promoted')); return; }
   if (a === 'acceptReq') { await act(sb.from('members').update({ status: 'active' }).eq('id', id), t('saved')); return; }
   if (a === 'refuseReq') { await act(sb.from('members').delete().eq('id', id), t('deleted')); return; }
@@ -681,6 +709,7 @@ document.addEventListener('submit', async (e) => {
       if (error) { toast(errMsg(error)); if (btn) btn.disabled = false; if (/ROLE_TAKEN|HEAD_TAKEN/.test(error.message)) { const { data: d2 } = await sb.rpc('club_lookup', { club_name: ONB.club, code: ONB.code || null }); if (d2) { ONB.info = { ...d2, viaCode: !!ONB.code }; ONB.role = ''; render(); } } return; }
       ONB.step = 1; await enter(); toast(t(data.status === 'created' ? 'clubCreated' : data.status === 'joined' ? 'clubJoined' : 'reqSent')); return;
     }
+    if (f.id === 'fAbs') { const why = (v('abs_r') || '').trim(); if (why.length < 5) { toast(t('reasonReq')); if (btn) btn.disabled = false; return; } const eid = f.dataset.ev; const ok = await act(sb.rpc('request_absence', { eid, why }), t('absSent')); if (ok) evSheet(eid); if (btn) btn.disabled = false; return; }
     if (f.id === 'fCheck') { await doCheckin(f.dataset.ev, v('ck')); if (btn) btn.disabled = false; return; }
     let p = null, msg = t('saved');
     const club_id = S && S.club.id;
