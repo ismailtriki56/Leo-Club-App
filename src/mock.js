@@ -1,6 +1,6 @@
 // Demo backend: an in-memory stand-in for Supabase with fictional club data.
 // Used only by the demo build (VITE_DEMO=1); the real app never loads it.
-const KEY = 'leotrack.demo.v1';
+const KEY = 'leotrack.demo.v2';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
 const pad = (n) => String(n).padStart(2, '0');
 const ds = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -17,7 +17,7 @@ function seed() {
     ['Amira Ben Salah', 'president', null], ['Karim Trabelsi', 'vp', null], ['Mariem Gharbi', 'secretary', null], ['Salma Jaziri', 'treasurer', null],
     ['Youssef Ayari', 'member', 'social', true], ['Rania Mejri', 'member', 'social'], ['Aziz Karoui', 'member', 'social'], ['Skander Mansouri', 'member', 'social'],
     ['Ines Hamdi', 'member', 'rh', true], ['Omar Chaabane', 'member', 'rh'], ['Nour Belhadj', 'member', 'fin', true], ['Malek Sassi', 'member', 'fin'],
-    ['Eya Dridi', 'member', 'media', true], ['Lina Bouaziz', 'member', 'media'], ['Hamza Jlassi', 'member', 'social'], ['Sarra Mabrouk', 'member', null]];
+    ['Eya Dridi', 'member', 'media', true], ['Lina Bouaziz', 'member', 'media'], ['Hamza Jlassi', 'recruit', 'social'], ['Sarra Mabrouk', 'recruit', null]];
   const members = people.map(([name, role, ck, head]) => {
     const m = { id: uid(), club_id: club.id, user_id: null, email: name.split(' ')[0].toLowerCase() + '@demo.leo', name, role, commission_id: ck ? C[ck].id : null, status: 'active', created_at: new Date().toISOString() };
     m.user_id = 'u-' + m.id; if (head) C[ck].head_id = m.id; return m;
@@ -53,14 +53,15 @@ load();
 
 let me = null; const listeners = [];
 const meRow = () => DB.members.find((m) => m.id === me);
-const has = (...r) => { const m = meRow(); return !!m && (m.is_admin || r.includes(m.role)); };
+const isHeadM = () => DB.commissions.some((c) => c.head_id === me);
+const has = (...r) => { const m = meRow(); return !!m && (m.is_admin || r.includes(m.role) || (r.includes('officer') && isHeadM())); };
 const today = () => addDays(0);
 const err = (message) => ({ data: null, error: { message } });
 const ok = (data) => ({ data, error: null });
 
 function visible(table, rows) {
   const m = meRow(); if (!m) return [];
-  if (table === 'attendance' && !has('president', 'vp', 'secretary', 'hr_deputy')) return rows.filter((r) => r.member_id === m.id);
+  if (table === 'attendance' && !has('president', 'vp', 'secretary', 'hr_deputy', 'officer')) return rows.filter((r) => r.member_id === m.id);
   if (table === 'dues' && !has('president', 'treasurer', 'treasurer_deputy')) return rows.filter((r) => r.member_id === m.id);
   if (table === 'transactions' && !has('president', 'treasurer', 'treasurer_deputy')) return [];
   if (table === 'vest_sales' && !has('president', 'treasurer', 'treasurer_deputy')) return rows.filter((r) => r.member_id === m.id);
@@ -128,7 +129,7 @@ const RPC = {
   claim_membership: () => ok(meRow() ? { ...meRow() } : null),
   attendance_summary: () => { const by = {}; DB.attendance.forEach((a) => { const r = (by[a.event_id] = by[a.event_id] || { event_id: a.event_id, p: 0, e: 0, a: 0 }); r[a.status]++; }); return ok(Object.values(by)); },
   commission_rates: () => { const by = {}; DB.attendance.forEach((a) => { const m = DB.members.find((x) => x.id === a.member_id); if (!m || !m.commission_id) return; const r = (by[m.commission_id] = by[m.commission_id] || { commission_id: m.commission_id, p: 0, n: 0 }); r.n++; if (a.status === 'p') r.p++; }); return ok(Object.values(by)); },
-  current_checkin_code: ({ eid }) => has('president', 'vp', 'secretary') ? ok({ code: codeFor(eid, slot()), seconds_left: 30 - (Math.floor(Date.now() / 1000) % 30) }) : err('Not allowed'),
+  current_checkin_code: ({ eid }) => has('president', 'vp', 'secretary', 'officer') ? ok({ code: codeFor(eid, slot()), seconds_left: 30 - (Math.floor(Date.now() / 1000) % 30) }) : err('Not allowed'),
   checkin: ({ eid, code }) => { const ev = DB.events.find((e) => e.id === eid); if (!ev || ev.date !== today()) return ok(false); if (code !== codeFor(eid, slot()) && code !== codeFor(eid, slot() - 1)) return ok(false); const i = DB.attendance.findIndex((a) => a.event_id === eid && a.member_id === me); const row = { event_id: eid, member_id: me, club_id: ev.club_id, status: 'p' }; if (i >= 0) DB.attendance[i] = row; else DB.attendance.push(row); save(); return ok(true); },
   add_vest_stock: ({ n }) => { if (!has('president', 'treasurer')) return err('Not allowed'); DB.clubs[0].vest_stock += n; save(); return ok(null); },
   move_member: ({ mid, cid }) => { const m = DB.members.find((x) => x.id === mid); if (!m) return err('Unknown member'); m.commission_id = cid; DB.commissions.forEach((c) => { if (c.head_id === mid && c.id !== cid) c.head_id = null; }); save(); return ok(null); },
@@ -161,5 +162,6 @@ export function demoPeople() {
   const out = ['president', 'vp', 'secretary', 'treasurer'].map((r) => pick(r)).filter(Boolean).map((m) => ({ m, role: m.role }));
   const head = DB.members.find((m) => heads[m.id]); if (head) out.push({ m: head, role: 'head', com: heads[head.id] });
   const mem = DB.members.find((m) => m.role === 'member' && !heads[m.id]); if (mem) out.push({ m: mem, role: 'member' });
+  const rec = DB.members.find((m) => m.role === 'recruit'); if (rec) out.push({ m: rec, role: 'recruit' });
   return out.map(({ m, role, com }) => ({ id: m.id, name: m.name, role, com: com ? com.name_fr : '' }));
 }

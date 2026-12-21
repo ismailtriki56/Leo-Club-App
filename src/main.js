@@ -46,8 +46,8 @@ const LOGO = (s) => `<svg width="${s}" height="${s}" viewBox="0 0 40 40" aria-hi
 
 /* ---------------- roles ---------------- */
 const ALLV = ['home', 'events', 'coms', 'stats', 'dues', 'vests', 'budget', 'board'];
-const ACCESS = { president: ALLV, vp: ['home', 'events', 'coms', 'stats', 'board'], secretary: ['home', 'events', 'coms', 'stats', 'board'], hr_deputy: ['home', 'events', 'coms', 'stats', 'board'], treasurer: ['home', 'events', 'coms', 'dues', 'vests', 'budget', 'board'], treasurer_deputy: ['home', 'events', 'coms', 'dues', 'vests', 'budget', 'board'], member: ['home', 'events', 'coms', 'board'] };
-const PERM = { president: ['events', 'att', 'members', 'coms', 'dues', 'budget', 'board', 'vests', 'club'], vp: ['events', 'att', 'members', 'coms', 'board'], secretary: ['events', 'att', 'members', 'board'], treasurer: ['dues', 'budget', 'board', 'vests', 'club'], treasurer_deputy: ['dues', 'budget', 'board', 'vests', 'club'], hr_deputy: ['members', 'board'], member: [] };
+const ACCESS = { president: ALLV, vp: ['home', 'events', 'coms', 'stats', 'board'], secretary: ['home', 'events', 'coms', 'stats', 'board'], hr_deputy: ['home', 'events', 'coms', 'stats', 'board'], officer: ['home', 'events', 'coms', 'stats', 'board'], recruit: ['home', 'events', 'coms', 'board'], treasurer: ['home', 'events', 'coms', 'dues', 'vests', 'budget', 'board'], treasurer_deputy: ['home', 'events', 'coms', 'dues', 'vests', 'budget', 'board'], member: ['home', 'events', 'coms', 'board'] };
+const PERM = { president: ['events', 'att', 'members', 'coms', 'dues', 'budget', 'board', 'vests', 'club'], vp: ['events', 'att', 'members', 'coms', 'board'], secretary: ['events', 'att', 'members', 'board'], treasurer: ['dues', 'budget', 'board', 'vests', 'club'], treasurer_deputy: ['dues', 'budget', 'board', 'vests', 'club'], hr_deputy: ['members', 'board'], officer: ['events', 'att', 'board'], recruit: [], member: [] };
 const SIZES = ['S', 'M', 'L', 'XL'];
 
 /* ---------------- state ---------------- */
@@ -75,7 +75,9 @@ const MONTHS = (() => { const d = new Date(); const y = d.getMonth() >= 6 ? d.ge
 const mem = (id) => S.members.find((m) => m.id === id);
 const me = () => ME;
 // an app admin (is_admin) gets every right, whatever their club role
-const role = () => (ME.is_admin ? 'president' : ME.role);
+// commission officers are part of the bureau: they get the 'officer' rights
+const isHead = () => !!(S && S.coms.some((c) => c.head === ME.id));
+const role = () => (ME.is_admin ? 'president' : ME.role === 'member' && isHead() ? 'officer' : ME.role);
 const can = (a) => PERM[role()].includes(a);
 const sees = (v) => v === 'me' || ACCESS[role()].includes(v);
 const com = (id) => S.coms.find((c) => c.id === id);
@@ -106,7 +108,7 @@ function toast(msg, undo) { $('#toastMsg').textContent = msg; const u = $('#undo
 function copyText(txt, msg) { const fb = () => modal(`<div class="f"><textarea rows="6" readonly>${esc(txt)}</textarea></div><div class="acts"><button class="btn" data-act="close" type="button">${esc(t('close'))}</button></div>`); try { navigator.clipboard.writeText(txt).then(() => toast(msg), fb); } catch (e) { fb(); } }
 function modal(h) { $('#sheet').innerHTML = h; $('#ov').classList.add('open'); const f = $('#sheet').querySelector('input:not([type=radio]),select,textarea,button'); f && f.focus(); }
 function closeModal() { $('#ov').classList.remove('open'); clearInterval(qrTimer); stopScan(); }
-const ERRMAP = [['members_one_per_role', 'roleTaken'], ['ROLE_TAKEN', 'roleTaken'], ['HEAD_TAKEN', 'headTaken'], ['commissions_one_head', 'headTaken'], ['HEAD_NOT_IN_COMMISSION', 'headNotIn'], ['CLUB_NOT_FOUND', 'clubNotFound'], ['UNKNOWN_CODE', 'badClubCode'], ['Unknown club code', 'badClubCode'], ['ALREADY_IN_CLUB', 'alreadyIn'], ['Only the president', 'onlyPres'], ['cannot change your own role', 'ownRole']];
+const ERRMAP = [['EMAIL_IN_CLUB', 'emailInClub'], ['members_one_per_role', 'roleTaken'], ['ROLE_TAKEN', 'roleTaken'], ['HEAD_TAKEN', 'headTaken'], ['commissions_one_head', 'headTaken'], ['HEAD_NOT_IN_COMMISSION', 'headNotIn'], ['CLUB_NOT_FOUND', 'clubNotFound'], ['UNKNOWN_CODE', 'badClubCode'], ['Unknown club code', 'badClubCode'], ['ALREADY_IN_CLUB', 'alreadyIn'], ['Only the president', 'onlyPres'], ['cannot change your own role', 'ownRole']];
 const errMsg = (e) => { const m = e && e.message ? e.message : String(e); const hit = ERRMAP.find(([k]) => m.includes(k)); return hit ? t(hit[1]) : m; };
 
 /* ---------------- data ---------------- */
@@ -225,16 +227,16 @@ function vOnboard() {
  <button class="btn" type="submit" style="width:100%">${esc(t('continue'))}</button></form>
  <div class="acts" style="justify-content:center"><button class="btn gh" type="button" data-act="logout">${I.out}${esc(t('logout'))}</button></div></div></div>`;
   const inf = ONB.info, taken = new Set(inf.taken || []), heads = new Set(inf.heads || []);
-  const roles = [['president'], ['vp'], ['secretary'], ['treasurer'], ['treasurer_deputy'], ['hr_deputy'], ['head'], ['member']].map(([r]) => {
+  const roles = [['president'], ['vp'], ['secretary'], ['treasurer'], ['treasurer_deputy'], ['hr_deputy'], ['head'], ['member'], ['recruit']].map(([r]) => {
     const dis = !inf.exists ? r !== 'president' : taken.has(r);
     return `<label class="rolec ${dis ? 'off' : ''}"><input type="radio" name="role" value="${r}" ${ONB.role === r ? 'checked' : ''} ${dis ? 'disabled' : ''} required><span><b>${esc(t(r === 'head' ? 'r_headOpt' : 'r_' + r))}</b>${dis ? `<small>${esc(inf.exists ? t('taken') : t('needPres'))}</small>` : ''}</span></label>`;
   }).join('');
-  const needCom = ONB.role === 'head' || ONB.role === 'member';
+  const needCom = ONB.role === 'head' || ONB.role === 'member' || ONB.role === 'recruit';
   return `<div class="login"><div class="card" style="width:min(560px,100%);text-align:start">
  <span class="pill ${inf.exists ? 'ok' : 'g'}">${esc(inf.exists ? t('foundClub') : t('newClub'))}</span><h1 style="font-size:30px;margin:10px 0 6px">${esc(inf.name)}</h1>
  ${inf.exists ? '' : `<p style="color:var(--mut);margin:0">${esc(t('newClubNote'))}</p>`}
  <form class="f" id="fOnb2" style="margin-top:16px"><div style="font-size:13.5px;font-weight:700;color:var(--mut)">${esc(t('chooseRole'))}</div><div class="roles">${roles}</div>
- ${needCom && inf.exists ? `<label for="c_com">${esc(t(ONB.role === 'head' ? 'headOf' : 'comOpt'))}<select id="c_com" ${ONB.role === 'head' ? 'required' : ''}>${ONB.role === 'member' ? `<option value="">${esc(t('comLater'))}</option>` : `<option value="">—</option>`}${COMS_DEF.map(([k, , , n]) => { const off = ONB.role === 'head' && heads.has(k); return `<option value="${k}" ${off ? 'disabled' : ''} ${ONB.com === k ? 'selected' : ''}>${esc(n[UI.lang] || n.fr)}${off ? ' — ' + esc(t('taken')) : ''}</option>`; }).join('')}</select></label>` : ''}
+ ${needCom && inf.exists ? `<label for="c_com">${esc(t(ONB.role === 'head' ? 'headOf' : 'comOpt'))}<select id="c_com" ${ONB.role === 'head' ? 'required' : ''}>${ONB.role !== 'head' ? `<option value="">${esc(t('comLater'))}</option>` : `<option value="">—</option>`}${COMS_DEF.map(([k, , , n]) => { const off = ONB.role === 'head' && heads.has(k); return `<option value="${k}" ${off ? 'disabled' : ''} ${ONB.com === k ? 'selected' : ''}>${esc(n[UI.lang] || n.fr)}${off ? ' — ' + esc(t('taken')) : ''}</option>`; }).join('')}</select></label>` : ''}
  <p class="note" style="margin:0">${esc(t(inf.viaCode ? 'onbCode' : inf.exists ? 'onbApprove' : 'onbCreate'))}</p>
  <button class="btn" type="submit" style="width:100%">${esc(t(inf.exists ? 'joinBtn' : 'createBtn'))}</button><button class="btn gh" type="button" data-act="onbBack">${esc(t('back'))}</button></form></div></div>`;
 }
@@ -346,14 +348,14 @@ function vStats() {
  <div style="position:relative;margin-bottom:12px"><span style="position:absolute;inset-inline-start:14px;top:13px;color:var(--mut)">${I.search.replace('<svg', '<svg width="20" height="20"')}</span><input id="q" type="search" value="${esc(UI.q)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('search'))}" style="width:100%;font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:999px;padding:12px 16px;padding-inline-start:44px;min-height:46px"></div>
  <div class="list">${list.map(({ m, s }) => { const c = com(m.com); return `<button class="row" type="button" data-act="mem" data-id="${m.id}"><span class="num" style="width:22px;color:var(--mut);font-size:14px">${all.findIndex((x) => x.m.id === m.id) + 1}</span>${av(m, s.rate >= 80 ? 'g' : '')}<div class="grow"><b>${esc(m.name)}</b><small>${c ? `<span class="cdot" style="background:${esc(c.color)};width:8px;height:8px;margin-inline-end:5px"></span>${esc(tr(c.name))}` : esc(roleLbl(m))}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div><b class="num" style="font-size:20px">${s.rate ?? '–'}${s.rate != null ? '%' : ''}</b></button>`; }).join('')}</div></section>`;
 }
-function roleOpts(cur) { const takenR = new Set(S.members.concat(S.pending.map((p) => ({ role: p.role }))).map((m) => m.role)); return ['member', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'].concat(role() === 'president' || cur === 'president' ? ['president'] : []).map((r) => { const off = r !== 'member' && r !== cur && takenR.has(r); return `<option value="${r}" ${r === cur ? 'selected' : ''} ${off ? 'disabled' : ''}>${esc(t('r_' + r))}${off ? ' — ' + esc(t('taken')) : ''}</option>`; }).join(''); }
+function roleOpts(cur) { const takenR = new Set(S.members.concat(S.pending.map((p) => ({ role: p.role }))).map((m) => m.role)); return ['recruit', 'member', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'].concat(role() === 'president' || cur === 'president' ? ['president'] : []).map((r) => { const off = r !== 'member' && r !== 'recruit' && r !== cur && takenR.has(r); return `<option value="${r}" ${r === cur ? 'selected' : ''} ${off ? 'disabled' : ''}>${esc(t('r_' + r))}${off ? ' — ' + esc(t('taken')) : ''}</option>`; }).join(''); }
 function comSelect(m, attr) { return `<option value="">${esc(t('noCom'))}</option>` + S.coms.map((c) => `<option value="${c.id}" ${c.id === m.com ? 'selected' : ''}>${esc(tr(c.name))}</option>`).join(''); }
 function manageCard() {
   const lockPres = (m) => (m.id === ME.id && !ME.is_admin) || (m.role === 'president' && role() !== 'president');
   return `<section class="card" style="margin-top:14px"><h2>${esc(t('manage'))}<span class="pill">${S.members.length}</span></h2><p style="margin:-6px 0 12px;color:var(--mut);font-size:14px">${esc(t('manageB'))}</p>
  <div class="list">${S.members.map((m) => `<div class="row" style="flex-wrap:wrap">${av(m, m.role !== 'member' ? 'g' : '')}<div class="grow" style="min-width:150px"><b>${esc(m.name)}</b><small>${esc(m.email)}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div>
  <select class="msel" data-act-sel="role" data-id="${m.id}" aria-label="${esc(t('role'))} ${esc(m.name)}" style="min-height:42px;padding:6px 8px;font-size:14px" ${lockPres(m) ? 'disabled' : ''}>${roleOpts(m.role)}</select>
- <select class="msel" data-act-sel="mcom" data-id="${m.id}" aria-label="${esc(t('com'))} ${esc(m.name)}" style="min-height:42px;padding:6px 8px;font-size:14px">${comSelect(m)}</select></div>`).join('')}</div></section>`;
+ <select class="msel" data-act-sel="mcom" data-id="${m.id}" aria-label="${esc(t('com'))} ${esc(m.name)}" style="min-height:42px;padding:6px 8px;font-size:14px">${comSelect(m)}</select>${m.role === 'recruit' ? `<button class="btn" type="button" data-act="promote" data-id="${m.id}" style="min-height:40px">${I.ok}${esc(t('promote'))}</button>` : ''}</div>`).join('')}</div></section>`;
 }
 function profile(id, page) {
   const m = mem(id); if (!m) return '';
@@ -529,7 +531,7 @@ const OPEN = {
   addAnn: () => modal(form('fAnn', 'addAnn', inp('f_t', 'title', 'text', '', true, 'maxlength="140"') + `<label for="f_b">${esc(t('body'))}<textarea id="f_b" rows="4" maxlength="2000"></textarea></label><label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="f_pin" style="width:22px;height:22px;min-height:0"> ${esc(t('pinned'))}</label>`)),
   addTask: (b) => { const pre = (b && b.dataset.c) || (headOf(ME.id) || {}).id; modal(form('fTask', 'addTask', inp('f_t', 'title', 'text', '', true, 'maxlength="140"') + sel('f_c', 'com', comOpts(true, pre)) + `<div class="two">${sel('f_w', 'assignee', `<option value="">—</option>` + S.members.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join(''))}${inp('f_d', 'due', 'date', today())}</div>`)); },
   addTx: () => modal(form('fTx', 'addTx', inp('f_t', 'label', 'text', '', true, 'maxlength="140"') + `<div class="two">${sel('f_k', 'kind', `<option value="out">${esc(t('expense'))}</option><option value="in">${esc(t('income'))}</option>`)}${inp('f_a', 'amount', 'number', '', true, 'min="0" step="0.001" inputmode="decimal"')}</div><div class="two">${sel('f_c', 'cat', ['supplies', 'transport', 'event', 'vests', 'donation', 'fund', 'other'].map((c) => `<option value="${c}">${esc(t('c_' + c))}</option>`).join(''))}${inp('f_d', 'date', 'date', today())}</div>`)),
-  addMem: () => modal(form('fMem', 'addMem', inp('f_t', 'name', 'text', '', true, 'minlength="2" maxlength="80"') + inp('f_e', 'email', 'email') + `<div class="two">${sel('f_r', 'role', ['member', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'].concat(role() === 'president' ? ['president'] : []).map((r) => `<option value="${r}">${esc(t('r_' + r))}</option>`).join(''))}${sel('f_c', 'com', `<option value="">${esc(t('noCom'))}</option>` + comOpts(false))}</div><p class="note" style="margin:0">${esc(t('inviteHint'))}</p>`)),
+  addMem: () => modal(form('fMem', 'addMem', inp('f_t', 'name', 'text', '', true, 'minlength="2" maxlength="80"') + inp('f_e', 'email', 'email') + `<div class="two">${sel('f_r', 'role', ['member', 'recruit', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'].concat(role() === 'president' ? ['president'] : []).map((r) => `<option value="${r}">${esc(t('r_' + r))}</option>`).join(''))}${sel('f_c', 'com', `<option value="">${esc(t('noCom'))}</option>` + comOpts(false))}</div><p class="note" style="margin:0">${esc(t('inviteHint'))}</p>`)),
   sell: () => modal(form('fSell', 'sell', `<div style="display:flex;justify-content:center">${VEST}</div>` + sel('f_w', 'buyer', S.members.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('') + `<option value="">${esc(t('otherBuyer'))}</option>`) + `<label for="f_n" id="f_nl" hidden>${esc(t('otherBuyer'))}<input id="f_n" type="text" maxlength="80"></label><div><div style="font-size:13.5px;font-weight:700;color:var(--mut);margin-bottom:6px">${esc(t('size'))}</div><div class="sizes" role="radiogroup">${SIZES.map((z, i) => `<label><input type="radio" name="sz" value="${z}" ${i === 1 ? 'checked' : ''}><span>${z}</span></label>`).join('')}</div></div><div class="two">${inp('f_q', 'qty', 'number', '1', true, 'min="1" max="100" step="1" inputmode="numeric"')}${inp('f_d', 'date', 'date', today())}</div><label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="f_pd" checked style="width:22px;height:22px;min-height:0"> ${esc(t('paid'))} · ${esc(money(S.vest.price))}</label>`)),
   restock: () => modal(form('fStock', 'restock', inp('f_q', 'qty', 'number', '10', true, 'min="1" step="1" inputmode="numeric"'))),
   addPick: () => modal(`<h2>${esc(t('add'))}</h2><div class="g2"><button class="btn" type="button" data-act="addAnn" style="min-height:64px">${I.board}${esc(t('addAnn'))}</button><button class="btn" type="button" data-act="addTask" style="min-height:64px">${I.ok}${esc(t('addTask'))}</button></div><div class="acts"><button class="btn gh" type="button" data-act="close">${esc(t('close'))}</button></div>`)
@@ -601,6 +603,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'demoReset') { resetDemo(); render(); toast(t('resetDone')); return; }
   if (a === 'onbBack') { ONB.step = 1; render(); return; }
   if (a === 'cancelReq') { clearInterval(pollTimer); await sb.rpc('cancel_pending'); try { localStorage.removeItem(JOIN_KEY); } catch (e) { } enter(); return; }
+  if (a === 'promote') { await act(sb.from('members').update({ role: 'member' }).eq('id', id), t('promoted')); return; }
   if (a === 'acceptReq') { await act(sb.from('members').update({ status: 'active' }).eq('id', id), t('saved')); return; }
   if (a === 'refuseReq') { await act(sb.from('members').delete().eq('id', id), t('deleted')); return; }
   if (a === 'copyInvite') { copyText(t('inviteMsg', { club: S.club.name, url: inviteURL() }), t('linkCopied')); return; }
