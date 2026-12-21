@@ -309,7 +309,7 @@ const b64u = (x) => { const pad = '='.repeat((4 - (x.length % 4)) % 4), r = atob
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
 async function swReg() { return 'serviceWorker' in navigator ? navigator.serviceWorker.getRegistration() : null; }
 async function checkPush() {
-  if (DEMO) { UI.push = 'demo'; return; }
+  if (DEMO) { let on = false; try { on = localStorage.getItem('leotrack.demoPush') === '1'; } catch (_) { } UI.push = on ? 'on' : 'demo'; return; }
   if (!('Notification' in window) || !('PushManager' in window) || !('serviceWorker' in navigator)) { UI.push = isIOS() ? 'ios' : 'unsupported'; return; }
   const reg = await swReg(); const sub = reg && (await reg.pushManager.getSubscription());
   UI.push = sub ? 'on' : Notification.permission === 'denied' ? 'denied' : 'off';
@@ -317,7 +317,7 @@ async function checkPush() {
 }
 function savePush(sub) { const j = sub.toJSON(); return sb.rpc('save_push_sub', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, lang: UI.lang }); }
 async function pushOn() {
-  if (UI.push === 'demo') { toast(t('pushDemo')); return; }
+  if (DEMO) { try { localStorage.setItem('leotrack.demoPush', '1'); } catch (_) { } UI.push = 'on'; render(); toast(t('pushOnOk')); return; } // demo: behaves like the real switch
   if (UI.push === 'ios') { modal(`<h2>${esc(t('pushT'))}</h2><p>${esc(t('pushIOS'))}</p><div class="acts"><button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`); return; }
   try {
     const perm = await Notification.requestPermission(); if (perm !== 'granted') { UI.push = perm === 'denied' ? 'denied' : 'off'; render(); toast(t('pushDenied')); return; }
@@ -328,6 +328,7 @@ async function pushOn() {
   } catch (e) { toast(t('error') + ' — ' + errMsg(e)); }
 }
 async function pushOff() {
+  if (DEMO) { try { localStorage.removeItem('leotrack.demoPush'); } catch (_) { } UI.push = 'demo'; render(); return; }
   try { const reg = await swReg(); const sub = reg && (await reg.pushManager.getSubscription()); if (sub) { await sb.rpc('remove_push_sub', { endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch (_) { }
   UI.push = 'off'; render();
 }
@@ -692,7 +693,7 @@ async function enter() {
 
 /* ---------------- events ---------------- */
 document.addEventListener('click', async (ev) => {
-  const L = ev.target.closest('[data-lang]'); if (L) { UI.lang = L.dataset.lang; saveUI(); render(); if (UI.push === 'on') swReg().then((r) => r && r.pushManager.getSubscription()).then((sub) => sub && savePush(sub)); return; }
+  const L = ev.target.closest('[data-lang]'); if (L) { UI.lang = L.dataset.lang; saveUI(); render(); if (UI.push === 'on' && !DEMO) swReg().then((r) => r && r.pushManager.getSubscription()).then((sub) => sub && savePush(sub)); return; }
   const b = ev.target.closest('[data-act]'); if (!b || b.disabled || b.tagName === 'SELECT') return; const a = b.dataset.act, id = b.dataset.id;
   if (a === 'close') { closeModal(); return; }
   if (OPEN[a]) { OPEN[a](b); return; }
