@@ -546,3 +546,63 @@ grant execute on function me_member(), my_club(), my_member_id(), my_role(), has
   claim_membership(), join_or_create_club(text,text,text,text,text,boolean), club_lookup(text,text),
   my_pending_club(), cancel_pending(), move_member(uuid,uuid), attendance_summary(), commission_rates(),
   current_checkin_code(uuid), checkin(uuid,text), add_vest_stock(int), choose_commission(uuid) to authenticated;
+
+-- ============ DEPUTY ROLES (Dec 2026) ============
+-- treasurer_deputy = adjoint(e) trésorier (same rights as the treasurer)
+-- hr_deputy = adjoint(e) ressources humaines (accepts members, sets roles and commissions, sees attendance)
+alter table members drop constraint if exists members_role_check;
+alter table members add constraint members_role_check check (role in ('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy','member'));
+drop index if exists members_one_per_role;
+create unique index members_one_per_role on members (club_id, role) where role in ('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy');
+drop policy if exists clubs_update on clubs;
+create policy clubs_update on clubs for update using (id = my_club() and has_role('president','treasurer','treasurer_deputy')) with check (id = my_club() and has_role('president','treasurer','treasurer_deputy'));
+drop policy if exists mem_insert on members;
+create policy mem_insert on members for insert with check (club_id = my_club() and has_role('president','vp','secretary','hr_deputy'));
+drop policy if exists mem_update on members;
+create policy mem_update on members for update using (club_id = my_club() and has_role('president','vp','secretary','hr_deputy')) with check (club_id = my_club() and has_role('president','vp','secretary','hr_deputy'));
+drop policy if exists mem_delete on members;
+create policy mem_delete on members for delete using (club_id = my_club() and has_role('president','secretary','hr_deputy') and user_id is distinct from auth.uid());
+drop policy if exists att_read on attendance;
+create policy att_read on attendance for select using (club_id = my_club() and (has_role('president','vp','secretary','hr_deputy') or member_id = my_member_id()));
+drop policy if exists dues_read on dues;
+create policy dues_read on dues for select using (club_id = my_club() and (has_role('president','treasurer','treasurer_deputy') or member_id = my_member_id()));
+drop policy if exists dues_write on dues;
+create policy dues_write on dues for all using (club_id = my_club() and has_role('president','treasurer','treasurer_deputy')) with check (club_id = my_club() and has_role('president','treasurer','treasurer_deputy'));
+drop policy if exists tx_all on transactions;
+create policy tx_all on transactions for all using (club_id = my_club() and has_role('president','treasurer','treasurer_deputy')) with check (club_id = my_club() and has_role('president','treasurer','treasurer_deputy'));
+drop policy if exists vest_read on vest_sales;
+create policy vest_read on vest_sales for select using (club_id = my_club() and (has_role('president','treasurer','treasurer_deputy') or member_id = my_member_id()));
+drop policy if exists vest_write on vest_sales;
+create policy vest_write on vest_sales for all using (club_id = my_club() and has_role('president','treasurer','treasurer_deputy')) with check (club_id = my_club() and has_role('president','treasurer','treasurer_deputy'));
+drop policy if exists task_insert on tasks;
+create policy task_insert on tasks for insert with check (club_id = my_club() and (has_role('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy') or is_head_of(commission_id)));
+drop policy if exists task_update on tasks;
+create policy task_update on tasks for update using (club_id = my_club() and (has_role('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy') or is_head_of(commission_id) or assignee_id = my_member_id())) with check (club_id = my_club() and (has_role('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy') or is_head_of(commission_id) or assignee_id = my_member_id()));
+drop policy if exists task_delete on tasks;
+create policy task_delete on tasks for delete using (club_id = my_club() and (has_role('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy') or is_head_of(commission_id)));
+drop policy if exists ann_write on announcements;
+create policy ann_write on announcements for all using (club_id = my_club() and has_role('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy')) with check (club_id = my_club() and has_role('president','vp','secretary','treasurer','treasurer_deputy','hr_deputy'));
+create or replace function add_vest_stock(n int) returns void language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not has_role('president','treasurer','treasurer_deputy') then raise exception 'Not allowed'; end if;
+  update clubs set vest_stock = greatest(0, vest_stock + n) where id = my_club();
+end $$;
+create or replace function move_member(mid uuid, cid uuid) returns void language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not (has_role('president','vp','secretary','hr_deputy') or exists(select 1 from commissions where club_id = my_club() and key = 'rh' and head_id = my_member_id())) then
+    raise exception 'Not allowed';
+  end if;
+  if not exists(select 1 from members where id = mid and club_id = my_club()) then raise exception 'Unknown member'; end if;
+  if cid is not null and not exists(select 1 from commissions where id = cid and club_id = my_club()) then raise exception 'Unknown commission'; end if;
+  update members set commission_id = cid where id = mid;
+  update commissions set head_id = null where head_id = mid and id is distinct from cid;
+end $$;
+-- "Tanit" now also finds "Leo Club Tanit Soukra Alpha"
+create or replace function find_club(n text) returns uuid language sql stable security definer set search_path = public, extensions as $$
+  select id from clubs
+  where norm_club(name) = norm_club(n)
+     or similarity(norm_club(name), norm_club(n)) >= 0.45
+     or (char_length(norm_club(n)) >= 4 and position(norm_club(n) in norm_club(name)) > 0)
+     or (char_length(norm_club(name)) >= 4 and position(norm_club(name) in norm_club(n)) > 0)
+  order by (norm_club(name) = norm_club(n)) desc, similarity(norm_club(name), norm_club(n)) desc, created_at limit 1 $$;
+-- club_lookup and join_or_create_club: same as above, with the two new roles accepted and listed as taken

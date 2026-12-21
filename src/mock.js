@@ -60,13 +60,13 @@ const ok = (data) => ({ data, error: null });
 
 function visible(table, rows) {
   const m = meRow(); if (!m) return [];
-  if (table === 'attendance' && !has('president', 'vp', 'secretary')) return rows.filter((r) => r.member_id === m.id);
-  if (table === 'dues' && !has('president', 'treasurer')) return rows.filter((r) => r.member_id === m.id);
-  if (table === 'transactions' && !has('president', 'treasurer')) return [];
-  if (table === 'vest_sales' && !has('president', 'treasurer')) return rows.filter((r) => r.member_id === m.id);
+  if (table === 'attendance' && !has('president', 'vp', 'secretary', 'hr_deputy')) return rows.filter((r) => r.member_id === m.id);
+  if (table === 'dues' && !has('president', 'treasurer', 'treasurer_deputy')) return rows.filter((r) => r.member_id === m.id);
+  if (table === 'transactions' && !has('president', 'treasurer', 'treasurer_deputy')) return [];
+  if (table === 'vest_sales' && !has('president', 'treasurer', 'treasurer_deputy')) return rows.filter((r) => r.member_id === m.id);
   return rows;
 }
-const ROLE_ONE = ['president', 'vp', 'secretary', 'treasurer'];
+const ROLE_ONE = ['president', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'];
 function checkMember(row, id) {
   if (ROLE_ONE.includes(row.role) && DB.members.some((x) => x.id !== id && x.role === row.role)) return 'members_one_per_role';
   return null;
