@@ -53,7 +53,7 @@ load();
 
 let me = null; const listeners = [];
 const meRow = () => DB.members.find((m) => m.id === me);
-const has = (...r) => { const m = meRow(); return !!m && r.includes(m.role); };
+const has = (...r) => { const m = meRow(); return !!m && (m.is_admin || r.includes(m.role)); };
 const today = () => addDays(0);
 const err = (message) => ({ data: null, error: { message } });
 const ok = (data) => ({ data, error: null });

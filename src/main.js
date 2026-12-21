@@ -74,13 +74,14 @@ const money = (n) => new Intl.NumberFormat(loc(), { maximumFractionDigits: 3, us
 const MONTHS = (() => { const d = new Date(); const y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return Array.from({ length: 12 }, (_, i) => { const m = (6 + i) % 12, yy = y + (6 + i >= 12 ? 1 : 0); return yy + '-' + String(m + 1).padStart(2, '0'); }); })();
 const mem = (id) => S.members.find((m) => m.id === id);
 const me = () => ME;
-const role = () => ME.role;
+// an app admin (is_admin) gets every right, whatever their club role
+const role = () => (ME.is_admin ? 'president' : ME.role);
 const can = (a) => PERM[role()].includes(a);
 const sees = (v) => v === 'me' || ACCESS[role()].includes(v);
 const com = (id) => S.coms.find((c) => c.id === id);
 const headOf = (mid) => S.coms.find((c) => c.head === mid);
 const canCom = (cid) => can('coms') || ((headOf(ME.id) || {}).id === cid && !!cid);
-const roleLbl = (m) => (m.role !== 'member' ? t('r_' + m.role) : headOf(m.id) ? t('r_head') : t('r_member'));
+const roleLbl = (m) => (m.role !== 'member' ? t('r_' + m.role) : headOf(m.id) ? t('r_head') + ' · ' + tr(headOf(m.id).name) : t('r_member')) + (m.is_admin ? ' · ' + t('adminTag') : '');
 const ini = (n) => String(n).trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
 const first = (n) => String(n).split(' ')[0];
 const daysTo = (s) => Math.round((pd(s) - pd(today())) / 864e5);
@@ -115,7 +116,7 @@ async function load() {
   const [club, coms, members, events, att, dues, tx, sales, tasks, ann, sum, rates] = await Promise.all([
     q(sb.from('clubs').select('*').eq('id', cid).single()),
     q(sb.from('commissions').select('*').order('position')),
-    q(sb.from('members').select('id,name,email,role,commission_id,user_id,status').order('name')),
+    q(sb.from('members').select('id,name,email,role,commission_id,user_id,status,is_admin').order('name')),
     q(sb.from('events').select('*').order('date')),
     q(sb.from('attendance').select('event_id,member_id,status')),
     q(sb.from('dues').select('member_id,month')),
@@ -133,7 +134,7 @@ async function load() {
   S = {
     club,
     coms: coms.map((c) => ({ id: c.id, key: c.key, icon: c.icon, color: c.color, head: c.head_id, name: { fr: c.name_fr, en: c.name_en, ar: c.name_ar } })),
-    members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, linked: !!m.user_id })),
+    members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, linked: !!m.user_id, is_admin: !!m.is_admin })),
     pending: members.filter((m) => m.status === 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id })),
     events: evs,
     sum: Object.fromEntries(sum.map((s) => [s.event_id, { p: s.p, e: s.e, a: s.a, n: s.p + s.e + s.a }])),
@@ -348,7 +349,7 @@ function vStats() {
 function roleOpts(cur) { const takenR = new Set(S.members.concat(S.pending.map((p) => ({ role: p.role }))).map((m) => m.role)); return ['member', 'vp', 'secretary', 'treasurer', 'treasurer_deputy', 'hr_deputy'].concat(role() === 'president' || cur === 'president' ? ['president'] : []).map((r) => { const off = r !== 'member' && r !== cur && takenR.has(r); return `<option value="${r}" ${r === cur ? 'selected' : ''} ${off ? 'disabled' : ''}>${esc(t('r_' + r))}${off ? ' — ' + esc(t('taken')) : ''}</option>`; }).join(''); }
 function comSelect(m, attr) { return `<option value="">${esc(t('noCom'))}</option>` + S.coms.map((c) => `<option value="${c.id}" ${c.id === m.com ? 'selected' : ''}>${esc(tr(c.name))}</option>`).join(''); }
 function manageCard() {
-  const lockPres = (m) => m.id === ME.id || (m.role === 'president' && role() !== 'president');
+  const lockPres = (m) => (m.id === ME.id && !ME.is_admin) || (m.role === 'president' && role() !== 'president');
   return `<section class="card" style="margin-top:14px"><h2>${esc(t('manage'))}<span class="pill">${S.members.length}</span></h2><p style="margin:-6px 0 12px;color:var(--mut);font-size:14px">${esc(t('manageB'))}</p>
  <div class="list">${S.members.map((m) => `<div class="row" style="flex-wrap:wrap">${av(m, m.role !== 'member' ? 'g' : '')}<div class="grow" style="min-width:150px"><b>${esc(m.name)}</b><small>${esc(m.email)}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div>
  <select class="msel" data-act-sel="role" data-id="${m.id}" aria-label="${esc(t('role'))} ${esc(m.name)}" style="min-height:42px;padding:6px 8px;font-size:14px" ${lockPres(m) ? 'disabled' : ''}>${roleOpts(m.role)}</select>
@@ -357,7 +358,7 @@ function manageCard() {
 function profile(id, page) {
   const m = mem(id); if (!m) return '';
   const s = mst(id), bought = S.vest.sales.filter((x) => x.who === id).reduce((a, x) => a + x.qty, 0), now = curM();
-  const canEdit = !page && can('members') && m.id !== ME.id;
+  const canEdit = !page && can('members') && (m.id !== ME.id || ME.is_admin);
   return `<div style="display:flex;gap:14px;align-items:center;margin-bottom:16px;flex-wrap:wrap"><div class="av g" style="width:64px;height:64px;font-size:20px">${esc(ini(m.name))}</div><div style="flex:1"><h2 style="margin:0;font-size:${page ? 'clamp(28px,4vw,40px)' : '24px'}">${esc(m.name)}</h2><span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><span class="pill g">${esc(roleLbl(m))}</span>${comPill(m.com)}</span><small style="display:block;color:var(--mut);margin-top:6px">${esc(m.email)}${m.linked ? '' : ' · ' + esc(t('invited'))}</small></div></div>
  <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">${ring(s.rate, 110, 12, '#ffc21a', `<div class="num" style="font-size:26px">${s.rate ?? '–'}${s.rate != null ? '%' : ''}</div>`)}<div class="g3" style="flex:1;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))">${['p', 'e', 'a'].map((k) => `<div class="card" style="padding:12px;text-align:center"><div class="num" style="font-size:26px;color:${k === 'p' ? 'var(--g)' : k === 'e' ? 'var(--pk)' : '#fff'}">${s[k]}</div><small style="color:var(--mut)">${esc(t(k))}</small></div>`).join('')}</div></div>
  <h3 style="font-size:15px;margin:18px 0 8px;color:var(--mut)">${esc(t('dues'))}</h3><div style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;direction:ltr">${MONTHS.map((x) => { const p = S.dues[id] && S.dues[id][x]; return `<div title="${esc(mN(x))}" style="height:28px;border-radius:7px;background:${p ? 'var(--g)' : 'rgba(255,255,255,.1)'};opacity:${x > now ? 0.4 : 1}"></div>`; }).join('')}</div>

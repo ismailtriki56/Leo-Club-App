@@ -606,3 +606,27 @@ create or replace function find_club(n text) returns uuid language sql stable se
      or (char_length(norm_club(name)) >= 4 and position(norm_club(name) in norm_club(n)) > 0)
   order by (norm_club(name) = norm_club(n)) desc, similarity(norm_club(name), norm_club(n)) desc, created_at limit 1 $$;
 -- club_lookup and join_or_create_club: same as above, with the two new roles accepted and listed as taken
+
+-- ============ APP ADMIN (Dec 2026) ============
+-- "Contrôle de l'application": is_admin gives every right in the club, whatever the role.
+-- It can only be set directly in the database (the app cannot change it).
+alter table members add column if not exists is_admin boolean not null default false;
+create or replace function has_role(variadic roles text[]) returns boolean language sql stable security definer set search_path = public, extensions as $$
+  select coalesce((select is_admin or role = any(roles) from members where user_id = auth.uid() and status = 'active' limit 1), false) $$;
+create or replace function is_admin() returns boolean language sql stable security definer set search_path = public, extensions as $$
+  select coalesce((select is_admin from members where user_id = auth.uid() and status = 'active' limit 1), false) $$;
+create or replace function members_guard() returns trigger language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if coalesce(current_setting('leotrack.bootstrap', true), '') = '1' or auth.uid() is null then return new; end if;
+  if tg_op = 'INSERT' then new.is_admin := false; new.user_id := null;
+  else new.is_admin := old.is_admin;
+    if new.user_id is distinct from old.user_id then new.user_id := old.user_id; end if;
+    if old.user_id = auth.uid() and new.role <> old.role and not is_admin() then raise exception 'You cannot change your own role'; end if;
+  end if;
+  if (new.role = 'president' or (tg_op = 'UPDATE' and old.role = 'president')) and not has_role('president') then
+    raise exception 'Only the president can change the president';
+  end if;
+  return new;
+end $$;
+revoke execute on function is_admin() from public, anon;
+grant execute on function is_admin() to authenticated;
