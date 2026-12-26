@@ -153,7 +153,7 @@ async function load() {
   const [club, coms, members, events, att, dues, tx, sales, tasks, ann, sum, rates, abs] = await Promise.all([
     q(sb.from('clubs').select('*').eq('id', cid).single()),
     q(sb.from('commissions').select('*').order('position')),
-    q(sb.from('members').select('id,name,email,role,commission_id,user_id,status,is_admin').order('name')),
+    q(sb.from('members').select('id,name,email,role,commission_id,user_id,status,is_admin,joined_on,dues_amount,phone').order('name')),
     q(sb.from('events').select('*').order('date')),
     q(sb.from('attendance').select('event_id,member_id,status')),
     q(sb.from('dues').select('member_id,month,amount,paid_at')),
