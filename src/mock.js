@@ -1,6 +1,6 @@
 // Demo backend: an in-memory stand-in for Supabase with fictional club data.
 // Used only by the demo build (VITE_DEMO=1); the real app never loads it.
-const KEY = 'leotrack.demo.v5';
+const KEY = 'leotrack.demo.v6';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
 const pad = (n) => String(n).padStart(2, '0');
 const ds = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -53,13 +53,15 @@ function seed() {
     { id: uid(), club_id: club.id, title: 'Cotisation du trimestre', body: 'Merci de régler la cotisation auprès de la trésorière avant la fin du mois.', pinned: false, date: addDays(-4),
       tr: { src: 'fr', en: { title: 'Trimester dues', body: 'Please pay your dues to the treasurer before the end of the month.' }, ar: { title: 'اشتراك الثلاثية', body: 'يرجى دفع الاشتراك لأمينة المال قبل نهاية الشهر.' } } },
     { id: uid(), club_id: club.id, title: 'Bravo pour la collecte de sang !', body: 'Merci à tous les bénévoles présents.', pinned: false, date: addDays(-30) }];
+  // fictional demo phone numbers for the board
+  members.slice(0, 5).forEach((x, k) => { x.phone = '20 000 00' + (k + 1); });
   const up = events.find((e) => e.date > addDays(0));
   const absences = up ? [{ id: uid(), club_id: club.id, event_id: up.id, member_id: members[6].id, reason: 'J’ai un examen à la faculté ce jour-là.', status: 'pending', reply: '', created_at: new Date().toISOString() }] : [];
   return { clubs: [club], commissions: coms, members, events, attendance, dues, transactions: tx, vest_sales: sales, tasks, announcements: ann, absences };
 }
 
 let DB = null;
-const load = () => { try { DB = JSON.parse(localStorage.getItem(KEY)); } catch (e) { } if (!DB || !DB.clubs || !DB.absences) DB = seed(); };
+const load = () => { try { DB = JSON.parse(localStorage.getItem(KEY)); } catch (e) { } if (!DB || !DB.clubs || !DB.absences) { DB = seed(); save(); } };
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { } };
 export function resetDemo() { DB = seed(); save(); }
 load();
@@ -158,6 +160,7 @@ const RPC = {
   set_member_dues: ({ mid, joined, amount }) => { if (!has('president', 'treasurer', 'treasurer_deputy')) return err('NOT_ALLOWED'); const x = DB.members.find((r) => r.id === mid); if (!x) return err('NOT_FOUND'); x.joined_on = joined; x.dues_amount = amount; save(); return ok(null); },
   save_push_sub: () => ok(null),
   remove_push_sub: () => ok(null),
+  set_member_phone: ({ mid, ph }) => { const me_ = meRow(); if (mid !== me && !(me_.is_admin || BUREAU.includes(me_.role) || isHeadM())) return err('NOT_ALLOWED'); const x = DB.members.find((r) => r.id === mid); if (!x) return err('NOT_FOUND'); x.phone = (ph || '').trim(); save(); return ok(null); },
   my_pending_club: () => ok(null), cancel_pending: () => ok(null),
   club_lookup: () => err('Demo'), join_or_create_club: () => err('Demo')
 };

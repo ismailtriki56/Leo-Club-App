@@ -674,3 +674,18 @@ grant execute on function set_member_dues(uuid, date, numeric) to authenticated;
 -- push_subs (one row per phone), save_push_sub / remove_push_sub RPCs, push_config() for the service role only
 --   (VAPID keys + shared secret live in supabase_vault: vapid_private, vapid_public, notify_secret).
 -- Triggers events_notify / announcements_notify call the edge function supabase/functions/notify via pg_net.
+
+-- ============ BOARD PHONE NUMBERS (Dec 2026) ============
+-- members.phone, shown to the club in "Contacts du bureau" (bureau members with a number) and on profiles.
+-- A member sets their own number; the bureau can set anyone's in their club.
+alter table members add column if not exists phone text check (phone is null or phone ~ '^\+?[0-9 ]{8,20}$');
+create or replace function set_member_phone(mid uuid, ph text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if mid is distinct from my_member_id() and not is_bureau() then raise exception 'NOT_ALLOWED'; end if;
+  if nullif(trim(coalesce(ph, '')), '') is not null and trim(ph) !~ '^\+?[0-9 ]{8,20}$' then raise exception 'BAD_PHONE'; end if;
+  update members set phone = nullif(trim(coalesce(ph, '')), '') where id = mid and club_id = my_club();
+  if not found then raise exception 'NOT_FOUND'; end if;
+end $$;
+revoke all on function set_member_phone(uuid, text) from public, anon;
+grant execute on function set_member_phone(uuid, text) to authenticated;
