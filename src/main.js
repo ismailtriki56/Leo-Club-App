@@ -52,7 +52,7 @@ const PERM = { president: ['events', 'att', 'members', 'coms', 'dues', 'budget',
 const SIZES = ['S', 'M', 'L', 'XL'];
 
 /* ---------------- state ---------------- */
-const UI = { orig: {}, push: null, lang: 'fr', view: 'home', q: '', taskF: 'mine', duesT: null, bTab: 'ann', login: { step: 1, email: '', err: '', busy: false } };
+const UI = { orig: {}, pollOpen: {}, push: null, lang: 'fr', view: 'home', q: '', taskF: 'mine', duesT: null, bTab: 'ann', login: { step: 1, email: '', err: '', busy: false } };
 try { const u = JSON.parse(localStorage.getItem('leotrack.ui')); if (u) Object.assign(UI, { lang: u.lang || 'fr', taskF: u.taskF || 'mine', bTab: u.bTab || 'ann' }); } catch (e) { }
 const saveUI = () => { try { localStorage.setItem('leotrack.ui', JSON.stringify({ lang: UI.lang, taskF: UI.taskF, bTab: UI.bTab })); } catch (e) { } };
 let session = null, ME = null, S = null, phase = 'boot', pendingCheckin = null, pendingClub = '', pollTimer = null;
@@ -141,19 +141,19 @@ const comMembers = (cid) => S.members.filter((m) => m.com === cid);
 let tmr, undoFn = null;
 function toast(msg, undo) { $('#toastMsg').textContent = msg; const u = $('#undo'); u.textContent = t('undo'); u.style.display = undo ? '' : 'none'; undoFn = undo || null; $('#toast').classList.add('open'); clearTimeout(tmr); tmr = setTimeout(() => $('#toast').classList.remove('open'), 4500); }
 function copyText(txt, msg) { const fb = () => modal(`<div class="f"><textarea rows="6" readonly>${esc(txt)}</textarea></div><div class="acts"><button class="btn" data-act="close" type="button">${esc(t('close'))}</button></div>`); try { navigator.clipboard.writeText(txt).then(() => toast(msg), fb); } catch (e) { fb(); } }
-function modal(h) { $('#sheet').innerHTML = h; $('#ov').classList.add('open'); const f = $('#sheet').querySelector('input:not([type=radio]),select,textarea,button'); f && f.focus(); }
+function modal(h) { delete $('#sheet').dataset.ev; $('#sheet').innerHTML = h; $('#ov').classList.add('open'); const f = $('#sheet').querySelector('input:not([type=radio]),select,textarea,button'); f && f.focus(); }
 function closeModal() { $('#ov').classList.remove('open'); clearInterval(qrTimer); stopScan(); }
-const ERRMAP = [['REASON_REQUIRED', 'reasonReq'], ['EMAIL_IN_CLUB', 'emailInClub'], ['members_one_per_role', 'roleTaken'], ['ROLE_TAKEN', 'roleTaken'], ['HEAD_TAKEN', 'headTaken'], ['commissions_one_head', 'headTaken'], ['HEAD_NOT_IN_COMMISSION', 'headNotIn'], ['CLUB_NOT_FOUND', 'clubNotFound'], ['UNKNOWN_CODE', 'badClubCode'], ['Unknown club code', 'badClubCode'], ['ALREADY_IN_CLUB', 'alreadyIn'], ['Only the president', 'onlyPres'], ['cannot change your own role', 'ownRole']];
+const ERRMAP = [['VOTE_CLOSED', 'voteClosed'], ['REASON_REQUIRED', 'reasonReq'], ['EMAIL_IN_CLUB', 'emailInClub'], ['members_one_per_role', 'roleTaken'], ['ROLE_TAKEN', 'roleTaken'], ['HEAD_TAKEN', 'headTaken'], ['commissions_one_head', 'headTaken'], ['HEAD_NOT_IN_COMMISSION', 'headNotIn'], ['CLUB_NOT_FOUND', 'clubNotFound'], ['UNKNOWN_CODE', 'badClubCode'], ['Unknown club code', 'badClubCode'], ['ALREADY_IN_CLUB', 'alreadyIn'], ['Only the president', 'onlyPres'], ['cannot change your own role', 'ownRole']];
 const errMsg = (e) => { const m = e && e.message ? e.message : String(e); const hit = ERRMAP.find(([k]) => m.includes(k)); return hit ? t(hit[1]) : m; };
 
 /* ---------------- data ---------------- */
 async function q(p) { const { data, error } = await p; if (error) throw error; return data; }
 async function load() {
   const cid = ME.club_id;
-  const [club, coms, members, events, att, dues, tx, sales, tasks, ann, sum, rates, abs] = await Promise.all([
+  const [club, coms, members, events, att, dues, tx, sales, tasks, ann, sum, rates, abs, votes] = await Promise.all([
     q(sb.from('clubs').select('*').eq('id', cid).single()),
     q(sb.from('commissions').select('*').order('position')),
-    q(sb.from('members').select('id,name,email,role,commission_id,user_id,status,is_admin,joined_on,dues_amount,phone').order('name')),
+    q(sb.from('members').select('id,name,email,role,commission_id,user_id,status,is_admin,joined_on,dues_amount,phone,email_notif').order('name')),
     q(sb.from('events').select('*').order('date')),
     q(sb.from('attendance').select('event_id,member_id,status')),
     q(sb.from('dues').select('member_id,month,amount,paid_at')),
@@ -163,16 +163,18 @@ async function load() {
     q(sb.from('announcements').select('*').order('date', { ascending: false })),
     q(sb.rpc('attendance_summary')),
     q(sb.rpc('commission_rates')),
-    q(sb.from('absences').select('*').order('created_at', { ascending: false }))
+    q(sb.from('absences').select('*').order('created_at', { ascending: false })),
+    q(sb.from('event_votes').select('event_id,member_id,going'))
   ]);
-  const evs = events.map((e) => ({ id: e.id, date: e.date, time: e.time, type: e.type, com: e.commission_id, title: e.title, place: e.place, mandatory: e.mandatory !== false, tr: e.tr || null, att: {} }));
+  const evs = events.map((e) => ({ id: e.id, date: e.date, time: e.time, type: e.type, com: e.commission_id, title: e.title, place: e.place, mandatory: e.mandatory !== false, tr: e.tr || null, att: {}, votes: {} }));
   const byId = Object.fromEntries(evs.map((e) => [e.id, e]));
   att.forEach((a) => { if (byId[a.event_id]) byId[a.event_id].att[a.member_id] = a.status; });
+  votes.forEach((v) => { if (byId[v.event_id]) byId[v.event_id].votes[v.member_id] = v.going; });
   const D = {}, DL = dues.map((d) => ({ who: d.member_id, k: d.month, amount: d.amount != null ? Number(d.amount) : Number(club.fee) || 0, at: (d.paid_at || '').slice(0, 10) })); DL.forEach((d) => { (D[d.who] = D[d.who] || {})[d.k] = d; });
   S = {
     club,
     coms: coms.map((c) => ({ id: c.id, key: c.key, icon: c.icon, color: c.color, head: c.head_id, name: { fr: c.name_fr, en: c.name_en, ar: c.name_ar } })),
-    members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, phone: m.phone || '', linked: !!m.user_id, is_admin: !!m.is_admin, joined: m.joined_on || null, dues_amount: m.dues_amount == null ? null : Number(m.dues_amount) })),
+    members: members.filter((m) => m.status !== 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id, phone: m.phone || '', mail: m.email_notif !== false, linked: !!m.user_id, is_admin: !!m.is_admin, joined: m.joined_on || null, dues_amount: m.dues_amount == null ? null : Number(m.dues_amount) })),
     pending: members.filter((m) => m.status === 'pending').map((m) => ({ id: m.id, name: m.name, email: m.email, role: m.role, com: m.commission_id })),
     events: evs,
     sum: Object.fromEntries(sum.map((s) => [s.event_id, { p: s.p, e: s.e, a: s.a, n: s.p + s.e + s.a }])),
@@ -195,9 +197,13 @@ let live = null, liveTimer = null, lastLoad = 0;
 function busyTyping() { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'); }
 async function refresh() {
   if (phase !== 'app') return;
-  if (busyTyping() || $('#ov').classList.contains('open')) { clearTimeout(liveTimer); liveTimer = setTimeout(refresh, 2500); return; }
+  const openEv = $('#ov').classList.contains('open') ? $('#sheet').dataset.ev : null;
+  if (busyTyping() || ($('#ov').classList.contains('open') && !openEv)) { clearTimeout(liveTimer); liveTimer = setTimeout(refresh, 2500); return; }
   const oldAnn = new Set(S.ann.map((a) => a.id)), oldReq = new Set(S.pending.map((p) => p.id)), oldEv = new Set(S.events.map((e) => e.id)), oldAbs = new Map(S.abs.map((a) => [a.id, a.status]));
   try { await load(); render(); } catch (e) { return; }
+  if (openEv && $('#ov').classList.contains('open') && $('#sheet').dataset.ev === openEv) { // votes arrive live while the event is open
+    if (S.events.some((x) => x.id === openEv)) { const y = $('#sheet').scrollTop; evSheet(openEv); $('#sheet').scrollTop = y; } else closeModal();
+  }
   const na = S.ann.find((a) => !oldAnn.has(a.id)), ne = S.events.find((e) => !oldEv.has(e.id)), nr = can('members') && S.pending.find((p) => !oldReq.has(p.id));
   const nab = isHR() && S.abs.find((a) => a.status === 'pending' && !oldAbs.has(a.id) && a.who !== ME.id), rev = S.abs.find((a) => a.who === ME.id && oldAbs.get(a.id) === 'pending' && a.status !== 'pending');
   if (rev) toast(t(rev.status === 'accepted' ? 'absAccepted' : 'absRejected') + (rev.reply ? ' — ' + rev.reply : ''));
@@ -209,7 +215,7 @@ function startLive() {
   if (live) sb.removeChannel(live);
   const cid = ME.club_id, f = `club_id=eq.${cid}`;
   live = sb.channel('club-' + cid);
-  ['events', 'attendance', 'dues', 'transactions', 'vest_sales', 'tasks', 'announcements', 'members', 'commissions', 'absences'].forEach((table) => live.on('postgres_changes', { event: '*', schema: 'public', table, filter: f }, scheduleRefresh));
+  ['events', 'attendance', 'dues', 'transactions', 'vest_sales', 'tasks', 'announcements', 'members', 'commissions', 'absences', 'event_votes'].forEach((table) => live.on('postgres_changes', { event: '*', schema: 'public', table, filter: f }, scheduleRefresh));
   live.on('postgres_changes', { event: '*', schema: 'public', table: 'clubs', filter: `id=eq.${cid}` }, scheduleRefresh);
   live.subscribe();
 }
@@ -292,11 +298,25 @@ function absCard() {
   return `<section class="card" style="margin-top:14px;border-color:var(--pk)"><h2>${esc(t('absToReview'))}<span class="pill bad">${list.length}</span></h2><div class="list">${list.map((a) => { const m = mem(a.who), e = S.events.find((x) => x.id === a.ev); return `<div class="row" style="flex-direction:column;align-items:stretch;gap:8px"><div style="display:flex;gap:10px;align-items:center">${m ? av(m) : ''}<div class="grow"><b>${esc(m ? m.name : '?')}</b><small>${esc(e ? T_(e, 'title') + ' · ' + fd(e.date, { weekday: 'short', day: 'numeric', month: 'short' }) : '')}</small></div></div><p style="margin:0;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);white-space:pre-line">“${esc(a.reason)}”</p><input id="rep-${a.id}" maxlength="500" placeholder="${esc(t('absReplyPh'))}" style="font-size:16px;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:12px;padding:10px 12px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn gh" type="button" data-act="absNo" data-id="${a.id}" style="min-height:40px">${esc(t('absRefuse'))}</button><button class="btn" type="button" data-act="absOk" data-id="${a.id}" style="min-height:40px">${I.ok}${esc(t('absAccept'))}</button></div></div>`; }).join('')}</div></section>`;
 }
 const mandPill = (e) => (e.mandatory ? `<span class="pill" style="background:rgba(255,111,156,.16);color:var(--pk)">${esc(t('mandatory'))}</span>` : `<span class="pill">${esc(t('optional'))}</span>`);
+/* ---- event poll: who is coming, like a chat poll. Everyone in the club sees the answers; reasons stay with HR ---- */
+function pollOf(e) {
+  const yes = [], no = [], wait = [];
+  S.members.forEach((m) => (e.votes[m.id] === true ? yes : e.votes[m.id] === false ? no : wait).push(m));
+  return { yes, no, wait };
+}
+function pollBlock(e) {
+  if (e.date < today()) return '';
+  const p = pollOf(e), n = S.members.length || 1, mine = e.votes[ME.id];
+  const opt = (v, list, label) => `<button type="button" class="popt ${v ? 'y' : 'n'}" role="radio" aria-checked="${mine === v}" data-act="vote" data-id="${e.id}" data-v="${v ? 1 : 0}"><i class="pbar" style="width:${(list.length / n) * 100}%"></i><span class="prad">${mine === v ? I.ok : ''}</span><b>${esc(label)}</b><span class="avs">${list.slice(0, 3).map((m) => av(m)).join('')}</span><b class="num pn">${list.length}</b></button>`;
+  const names = (list, label) => (list.length ? `<h4>${esc(label)} · ${list.length}</h4><div class="list">${list.map((m) => `<div class="row" style="padding:7px 10px">${av(m)}<div class="grow"><b style="font-size:15px">${esc(m.name)}${m.id === ME.id ? ` (${esc(t('you'))})` : ''}</b><small>${esc(roleLbl(m))}</small></div></div>`).join('')}</div>` : '');
+  return `<div class="poll" data-poll="${e.id}"><div class="phd"><b>${esc(t(mine == null ? 'pollQ' : 'pollMine'))}</b><small>${esc(t('pollN', { n: p.yes.length + p.no.length, t: S.members.length }))}</small></div><div role="radiogroup" aria-label="${esc(t('pollQ'))}">${opt(true, p.yes, t('going'))}${opt(false, p.no, t('notGoing'))}</div>
+ <details ${UI.pollOpen[e.id] ? 'open' : ''}><summary data-act="pollSee" data-id="${e.id}">${esc(t('pollSee'))}</summary>${names(p.yes, t('going_'))}${names(p.no, t('notGoing_'))}${names(p.wait, t('noAnswer'))}</details></div>`;
+}
+const pollMini = (e) => { const p = pollOf(e); return `<span class="pill" aria-label="${esc(t('going_') + ' ' + p.yes.length + ', ' + t('notGoing_') + ' ' + p.no.length)}"><span style="color:var(--ok);display:inline-flex">${I.ok}</span>${p.yes.length}<span style="color:var(--bad);display:inline-flex;margin-inline-start:4px">${I.x}</span>${p.no.length}</span>`; };
 function myAbsBlock(e) {
   if (e.date < today()) return '';
   const a = myAbs(e.id);
-  if (!e.mandatory) return a ? `<div class="row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px"><span class="pill" style="align-self:flex-start">${esc(t('wontCome'))}</span><button class="btn gh" type="button" data-act="absCancel" data-id="${a.id}" style="min-height:38px;align-self:flex-start">${esc(t('comingAfterAll'))}</button></div>` : `<button class="btn gh" type="button" data-act="skipEv" data-id="${e.id}">${esc(t('cantCome'))}</button><p class="note" style="margin:6px 0 0">${esc(t('optNote'))}</p>`;
-  if (!a) return `<button class="btn gh" type="button" data-act="cantCome" data-id="${e.id}">${esc(t('cantCome'))}</button>`;
+  if (!a || !e.mandatory) return ''; // the poll already shows the answer; this is only the excuse sent to HR
   const cls = a.status === 'accepted' ? 'ok' : a.status === 'rejected' ? 'bad' : 'g';
   return `<div class="row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px"><span class="pill ${cls}" style="align-self:flex-start">${esc(t(a.status === 'accepted' ? 'absAccepted' : a.status === 'rejected' ? 'absRejected' : 'absPending'))}</span><small style="color:var(--mut)">“${esc(a.reason)}”</small>${a.reply ? `<small><b>${esc(t('hrReply'))} :</b> ${esc(a.reply)}</small>` : ''}${a.status === 'pending' ? `<button class="btn gh" type="button" data-act="absCancel" data-id="${a.id}" style="min-height:38px;align-self:flex-start">${esc(t('absCancel'))}</button>` : ''}</div>`;
 }
@@ -306,7 +326,7 @@ function absSheet(eid) {
 }
 const VAPID = 'BB-knFQSTZoHEMBhnJR-9bPlt7TFVGL0zMwqnWaXYRL4zQayazJV3C3LJuWSVebFdOtizit2mcjJPlv7tUeHhSo';
 const b64u = (x) => { const pad = '='.repeat((4 - (x.length % 4)) % 4), r = atob((x + pad).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, (c) => c.charCodeAt(0)); };
-const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 async function swReg() { return 'serviceWorker' in navigator ? navigator.serviceWorker.getRegistration() : null; }
 async function checkPush() {
   if (DEMO) { let on = false; try { on = localStorage.getItem('leotrack.demoPush') === '1'; } catch (_) { } UI.push = on ? 'on' : 'demo'; return; }
@@ -318,13 +338,12 @@ async function checkPush() {
 function savePush(sub) { const j = sub.toJSON(); return sb.rpc('save_push_sub', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, lang: UI.lang }); }
 async function pushOn() {
   if (DEMO) { try { localStorage.setItem('leotrack.demoPush', '1'); } catch (_) { } UI.push = 'on'; render(); toast(t('pushOnOk')); return; } // demo: behaves like the real switch
-  if (UI.push === 'ios') { modal(`<h2>${esc(t('pushT'))}</h2><p>${esc(t('pushIOS'))}</p><div class="acts"><button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`); return; }
   try {
     const perm = await Notification.requestPermission(); if (perm !== 'granted') { UI.push = perm === 'denied' ? 'denied' : 'off'; render(); toast(t('pushDenied')); return; }
     const reg = (await swReg()) || (await navigator.serviceWorker.register('./sw.js')); await navigator.serviceWorker.ready;
     const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID) }));
     const r = await savePush(sub); if (r && r.error) throw r.error;
-    UI.push = 'on'; render(); toast(t('pushOnOk'));
+    UI.push = 'on'; render(); toast(t('pushOnOk')); sb.rpc('test_push').then(() => { }, () => { }); // a first real notification proves it works
   } catch (e) { toast(t('error') + ' — ' + errMsg(e)); }
 }
 async function pushOff() {
@@ -333,12 +352,16 @@ async function pushOff() {
   UI.push = 'off'; render();
 }
 function pushCard(banner) {
-  const st = UI.push; if (!st || st === 'unsupported') return '';
-  let asked = false; try { asked = !!localStorage.getItem('leotrack.pushAsk'); } catch (_) { }
-  if (banner && (st === 'on' || st === 'denied' || asked)) return '';
-  const body = st === 'on' ? t('pushIsOn') : st === 'denied' ? t('pushBlocked') : t('pushB');
-  const btns = st === 'on' ? `<button class="btn gh" type="button" data-act="pushOff">${esc(t('pushOffBtn'))}</button>` : st === 'denied' ? '' : `${banner ? `<button class="btn gh" type="button" data-act="pushLater">${esc(t('later'))}</button>` : ''}<button class="btn" type="button" data-act="pushOn">${I.bell}${esc(t('pushOnBtn'))}</button>`;
-  return `<section class="card" style="margin-top:14px;${banner ? 'border-color:var(--g)' : ''}"><h2>${I.bell.replace('<svg', '<svg width="20" height="20"')} ${esc(t('pushT'))}${st === 'on' ? `<span class="pill ok">${I.ok}</span>` : ''}</h2><p style="margin:-4px 0 12px;color:var(--mut);font-size:14px">${esc(body)}</p>${btns ? `<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">${btns}</div>` : ''}</section>`;
+  const st = UI.push; if (!st || (banner && (st === 'on' || st === 'unsupported'))) return '';
+  let asked = 0; try { asked = Number(localStorage.getItem('leotrack.pushAsk')) || 0; } catch (_) { }
+  if (banner && Date.now() - asked < 3 * 864e5) return ''; // "later" = ask again in 3 days
+  const body = st === 'on' ? t('pushIsOn') : st === 'denied' ? t('pushBlocked') : st === 'ios' ? t('pushIOS') : st === 'unsupported' ? t('pushNo') : t('pushB');
+  const steps = st === 'ios' ? `<ol class="steps">${[1, 2, 3, 4].map((k) => `<li>${esc(t('ios' + k))}</li>`).join('')}</ol>` : '';
+  const later = banner ? `<button class="btn gh" type="button" data-act="pushLater">${esc(t('later'))}</button>` : '';
+  const btns = st === 'on' ? `<button class="btn gh" type="button" data-act="pushOff">${esc(t('pushOffBtn'))}</button><button class="btn" type="button" data-act="pushTest">${esc(t('pushTestBtn'))}</button>`
+    : st === 'off' || st === 'demo' ? `${later}<button class="btn" type="button" data-act="pushOn">${I.bell}${esc(t('pushOnBtn'))}</button>` : later;
+  const mail = banner ? '' : `<label style="display:flex;gap:10px;align-items:center;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)"><input type="checkbox" id="mailOn" ${(mem(ME.id) || {}).mail ? 'checked' : ''} style="width:22px;height:22px"> <span>${esc(t('mailOn'))}</span></label>`;
+  return `<section class="card" style="margin-top:14px;${banner ? 'border-color:var(--g)' : ''}"><h2 style="justify-content:flex-start">${I.bell.replace('<svg', '<svg width="20" height="20"')} ${esc(t('pushT'))}${st === 'on' ? `<span class="pill ok">${I.ok}</span>` : ''}</h2><p style="margin:-4px 0 12px;color:var(--mut);font-size:14px">${esc(body)}</p>${steps}${btns ? `<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">${btns}</div>` : ''}${mail}</section>`;
 }
 function inviteURL() { return `${location.origin}${location.pathname}#join/${S.club.join_code}`; }
 function inviteCard() {
@@ -372,7 +395,8 @@ function vHome() {
   else tiles.push(tile(icoBox('events'), upEv().length, t('upcoming')));
   const pick = !ME.com && ['member', 'recruit'].includes(role()) ? `<section class="card" style="margin-top:14px;border-color:var(--g)"><h2>${esc(t('chooseCom'))}</h2><p style="margin:-6px 0 14px;color:var(--mut)">${esc(t('chooseComB'))}</p><div class="g4">${S.coms.map((c) => `<button class="card comcard" type="button" data-act="pickCom" data-id="${c.id}" style="align-items:center;text-align:center">${comIco(c, 56)}<b>${esc(tr(c.name))}</b><small style="color:var(--mut)">${comMembers(c.id).length} ${esc(t('members').toLowerCase())}</small></button>`).join('')}</div></section>` : '';
   const req = can('members') && S.pending.length ? `<a href="#stats" class="card" style="display:flex;align-items:center;gap:14px;margin-top:14px;text-decoration:none;color:inherit;border-color:var(--g)"><div class="ico">${I.users}</div><b style="flex:1">${esc(t('reqBanner', { n: S.pending.length }))}</b><span class="pill g">${esc(t('see'))}</span></a>` : '';
-  return hero + req + absCard() + pushCard(true) + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
+  const poll = e ? `<section class="card" style="margin-top:14px">${pollBlock(e)}${myAbsBlock(e)}</section>` : '';
+  return hero + poll + req + absCard() + pushCard(true) + pick + `<div class="g4" style="margin:14px 0">${tiles.join('')}</div>
  <div class="g3">
   <section class="card span2"><h2>${esc(t('trend'))}</h2>${doneEv().length ? `<div class="chart" data-chart="trend" style="height:190px"></div>` : empty('noData')}</section>
   ${mc ? comCard(mc) : `<section class="card"><h2>${esc(first(ME.name))}<span class="pill g">${st.rate ?? '–'}${st.rate != null ? '%' : ''}</span></h2><div style="display:flex;align-items:center;gap:18px">${ring(st.rate, 96, 11, '#ffc21a', `<b>${st.p}</b>`)}<div class="list" style="flex:1;gap:6px">${['p', 'e', 'a'].map((k) => `<div style="display:flex;justify-content:space-between;gap:8px"><span><i class="c${k}" style="display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px"></i>${esc(t(k))}</span><b class="num" style="font-size:16px">${st[k]}</b></div>`).join('')}</div></div></section>`}
@@ -409,7 +433,7 @@ function comSheet(cid) {
 function vEvents() {
   const up = upEv(), past = S.events.filter((e) => e.date < today()).sort((a, b) => b.date.localeCompare(a.date));
   return ph('events', roTag('events')) + `
- <div class="hscroll">${up.map((e) => { const c = com(e.com); return `<button class="card" type="button" data-act="ev" data-id="${e.id}" style="text-align:start;color:inherit;display:flex;flex-direction:column;gap:12px;min-height:200px"><div style="display:flex;justify-content:space-between;align-items:flex-start;width:100%"><div><div class="num" style="font-size:44px;color:${c ? esc(c.color) : 'var(--g)'}">${pd(e.date).getDate()}</div><small style="color:var(--mut);font-weight:700;text-transform:capitalize">${esc(fd(e.date, { weekday: 'short', month: 'long' }))}</small></div><span class="pill g">${esc(when(e.date))}</span></div><h3 style="font-size:20px">${esc(T_(e, 'title'))}</h3><span style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto"><span class="pill">${esc(e.time)}</span>${mandPill(e)}${comPill(e.com)}</span></button>`; }).join('') || empty('nothing')}</div>
+ <div class="hscroll">${up.map((e) => { const c = com(e.com); return `<button class="card" type="button" data-act="ev" data-id="${e.id}" style="text-align:start;color:inherit;display:flex;flex-direction:column;gap:12px;min-height:200px"><div style="display:flex;justify-content:space-between;align-items:flex-start;width:100%"><div><div class="num" style="font-size:44px;color:${c ? esc(c.color) : 'var(--g)'}">${pd(e.date).getDate()}</div><small style="color:var(--mut);font-weight:700;text-transform:capitalize">${esc(fd(e.date, { weekday: 'short', month: 'long' }))}</small></div><span class="pill g">${esc(when(e.date))}</span></div><h3 style="font-size:20px">${esc(T_(e, 'title'))}</h3><span style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto"><span class="pill">${esc(e.time)}</span>${mandPill(e)}${comPill(e.com)}${pollMini(e)}</span></button>`; }).join('') || empty('nothing')}</div>
  <h2 style="font-size:20px;margin:26px 0 12px">${esc(t('past'))}</h2>
  <div class="list">${past.map((e) => { const c = evCount(e); return `<button class="row card" style="padding:10px 12px" type="button" data-act="ev" data-id="${e.id}">${dc(e.date)}<div class="grow"><b>${esc(T_(e, 'title'))}</b>${c.n ? `<div class="bar" style="margin-top:8px"><i class="cp" style="width:${(c.p / c.n) * 100}%"></i><i class="ce" style="width:${(c.e / c.n) * 100}%"></i><i class="ca" style="width:${(c.a / c.n) * 100}%"></i></div>` : ''}</div><span class="pill g">${I.users}${c.p}</span></button>`; }).join('') || empty('nothing')}</div>`;
 }
@@ -420,9 +444,10 @@ function evSheet(id) {
   modal(`<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><span style="display:inline-flex;gap:6px;flex-wrap:wrap"><span class="pill">${esc(t(e.type))}</span>${mandPill(e)}${comPill(e.com)}</span><h2 style="margin-top:10px">${esc(T_(e, 'title'))}</h2>${trNote(e)}</div>${go && c.n ? ring((c.p / (S.members.length || 1)) * 100, 64, 8, '#ffc21a', `<b>${c.p}</b>`) : ''}</div>
  <div class="meta" style="margin-bottom:16px"><span>${I.cal}${esc(fd(e.date, { weekday: 'short', day: 'numeric', month: 'long' }))}</span><span>${I.clock}${esc(e.time)}</span>${e.place ? `<span>${I.pin}${esc(e.place)}</span>` : ''}</div>
  ${go ? (can('att') ? `<div class="list">${S.members.map((m) => { const s = e.att[m.id]; return `<div class="row" style="padding:7px 10px">${av(m)}<div class="grow"><b style="font-size:15px">${esc(m.name)}</b></div><div class="seg" role="group" aria-label="${esc(m.name)}">${['p', 'e', 'a'].map((k) => `<button type="button" data-v="${k}" aria-pressed="${s === k}" data-act="att" data-ev="${e.id}" data-m="${m.id}" title="${esc(t(k))}" aria-label="${esc(t(k))}" ${ed ? '' : 'disabled'}>${ic[k]}</button>`).join('')}</div></div>`; }).join('')}</div>
- <div class="leg">${['p', 'e', 'a'].map((k) => `<span><i class="c${k}"></i>${esc(t(k))}</span>`).join('')}</div>` : `<div class="row">${av(ME, 'g')}<div class="grow"><b>${esc(ME.name)}</b></div><span class="pill ${mine === 'p' ? 'g' : mine === 'a' ? 'bad' : ''}">${esc(mine ? t(mine) : '–')}</span></div>`) : `<p class="empty">${esc(t('notYet'))}</p>`}
- ${myAbsBlock(e)}
+ <div class="leg">${['p', 'e', 'a'].map((k) => `<span><i class="c${k}"></i>${esc(t(k))}</span>`).join('')}</div>` : `<div class="row">${av(ME, 'g')}<div class="grow"><b>${esc(ME.name)}</b></div><span class="pill ${mine === 'p' ? 'g' : mine === 'a' ? 'bad' : ''}">${esc(mine ? t(mine) : '–')}</span></div>`) : ''}
+ ${pollBlock(e)}${myAbsBlock(e)}
  <div class="acts">${e.date === today() && can('att') ? `<button class="btn" type="button" data-act="qr" data-id="${e.id}">${esc(t('qr'))}</button>` : ''}${e.date === today() && mine !== 'p' ? `<button class="btn" type="button" data-act="scan" data-id="${e.id}">${I.scan}${esc(t('here'))}</button>` : ''}${go && can('att') ? `<button class="btn gh" type="button" data-act="report" data-id="${e.id}">${I.copy}${esc(t('copyRep'))}</button>` : ''}${can('events') ? `<button class="btn gh" type="button" data-act="delEv" data-id="${e.id}">${esc(t('del'))}</button>` : ''}<button class="btn" type="button" data-act="close">${esc(t('close'))}</button></div>`);
+  $('#sheet').dataset.ev = id;
 }
 
 function vStats() {
@@ -719,12 +744,18 @@ document.addEventListener('click', async (ev) => {
   if (a === 'demoReset') { resetDemo(); render(); toast(t('resetDone')); return; }
   if (a === 'onbBack') { ONB.step = 1; render(); return; }
   if (a === 'cancelReq') { clearInterval(pollTimer); await sb.rpc('cancel_pending'); try { localStorage.removeItem(JOIN_KEY); } catch (e) { } enter(); return; }
-  if (a === 'cantCome') { absSheet(id); return; }
-  if (a === 'skipEv') { await act(sb.rpc('request_absence', { eid: id, why: '' }), t('wontCome'), () => evSheet(id)); return; }
+  if (a === 'vote') {
+    const e = S.events.find((x) => x.id === id), yes = b.dataset.v === '1'; if (!e || e.votes[ME.id] === yes) return;
+    if (!yes && e.mandatory && !myAbs(id)) { absSheet(id); return; } // required event: a reason for HR first
+    const inSheet = $('#sheet').dataset.ev === id && $('#ov').classList.contains('open');
+    await act(sb.rpc('vote_event', { eid: id, is_going: yes }), t(yes ? 'votedYes' : 'votedNo'), () => { if (inSheet) { const y = $('#sheet').scrollTop; evSheet(id); $('#sheet').scrollTop = y; } }); return;
+  }
+  if (a === 'pollSee') { UI.pollOpen[id] = !UI.pollOpen[id]; return; }
+  if (a === 'pushTest') { await sb.rpc('test_push'); toast(t('pushTested')); return; }
   if (a === 'orig') { UI.orig[id] = !UI.orig[id]; const open = $('#ov').classList.contains('open'); render(); if (open && S.events.some((x) => x.id === id)) evSheet(id); return; }
   if (a === 'pushOn') { await pushOn(); return; }
   if (a === 'pushOff') { await pushOff(); return; }
-  if (a === 'pushLater') { try { localStorage.setItem('leotrack.pushAsk', '1'); } catch (_) { } render(); return; }
+  if (a === 'pushLater') { try { localStorage.setItem('leotrack.pushAsk', String(Date.now())); } catch (_) { } render(); return; }
   if (a === 'absCancel') { const ev_ = (S.abs.find((x) => x.id === id) || {}).ev; await act(sb.from('absences').delete().eq('id', id), t('deleted'), () => ev_ && evSheet(ev_)); return; }
   if (a === 'absOk' || a === 'absNo') { const rep = ($('#rep-' + id) || {}).value || ''; await act(sb.rpc('review_absence', { aid: id, accept: a === 'absOk', answer: rep }), t(a === 'absOk' ? 'absAccepted' : 'absRejected')); return; }
   if (a === 'promote') { await act(sb.from('members').update({ role: 'member' }).eq('id', id), t('promoted')); return; }
@@ -769,6 +800,7 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.name === 'role' && $('#fOnb2')) { ONB.role = el.value; ONB.com = ''; render(); return; }
   if (el.id === 'c_com') { ONB.com = el.value; return; }
+  if (el.id === 'mailOn') { act(sb.rpc('set_email_notif', { is_on: el.checked }), t('saved')); return; }
   if (el.name === 'vk' && $('#f_ptl')) { $('#f_ptl').hidden = el.value !== 'perso'; }
   if (el.id === 'f_w' && $('#f_nl')) { const o = !el.value; $('#f_nl').hidden = !o; $('#f_n').required = o; }
   if (el.dataset.actSel === 'role') { await act(sb.from('members').update({ role: el.value }).eq('id', el.dataset.id), t('saved')); return; }

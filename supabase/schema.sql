@@ -689,3 +689,12 @@ begin
 end $$;
 revoke all on function set_member_phone(uuid, text) from public, anon;
 grant execute on function set_member_phone(uuid, text) to authenticated;
+
+-- ============ EVENT POLL + RELIABLE NOTIFICATIONS (Dec 2026) ============
+-- Applied with the migration event_votes_and_reliable_notifications.
+-- event_votes(event_id, member_id, club_id, going): readable by the whole club, written only through vote_event(eid, is_going)
+--   and the triggers absences_vote (excuse = not coming, cancelled = no answer) and attendance_vote (QR scan = coming).
+--   Required event + "not coming" needs an excuse first (REASON_REQUIRED); reasons stay in absences, HR only.
+-- members.email_notif + set_email_notif(is_on): email when no phone notification reached the member.
+-- notify_new() also runs on new tasks (tasks_notify); test_push() sends a test to the caller's own phones.
+-- notify_log: one row per send (service role only). Emails need the edge function secret BREVO_API_KEY.
